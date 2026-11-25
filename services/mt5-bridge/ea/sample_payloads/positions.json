@@ -1,0 +1,19 @@
+{
+  "account_login": 5039281,
+  "server": "MetaQuotes-Demo",
+  "positions": [
+    {
+      "ticket": 99112233,
+      "symbol": "EURUSD",
+      "side": "BUY",
+      "volume_lots": "0.10",
+      "open_price": "1.10085",
+      "sl": "1.09585",
+      "tp": "1.11085",
+      "profit": "12.50",
+      "magic": 3001,
+      "comment": "TB:cmd-001",
+      "opened_at": "2026-03-02T12:01:10Z"
+    }
+  ]
+}

@@ -59,3 +59,44 @@ class JournalRejected(DomainError):
     def __init__(self, reason: str = "Journal rejected the deals", details: object = None) -> None:
         super().__init__(reason)
         self.details = details
+
+
+class ServerTimezoneMismatch(DomainError):
+    code = "SERVER_TIMEZONE_MISMATCH"
+    http_status = 422
+
+    def __init__(self, reason: str = "Broker timezone contradicts live server tick") -> None:
+        super().__init__(reason)
+
+
+class InvalidCommand(DomainError):
+    code = "INVALID_COMMAND"
+    http_status = 400
+
+
+class InvalidCommandAck(DomainError):
+    code = "INVALID_COMMAND_ACK"
+    http_status = 400
+
+
+class CommandNotFound(DomainError):
+    code = "NOT_FOUND"
+    http_status = 404
+
+    def __init__(self, command_id: str) -> None:
+        super().__init__("Broker command not found")
+        self.command_id = command_id
+
+
+class InvalidMarketPayload(DomainError):
+    code = "INVALID_MARKET_PAYLOAD"
+    http_status = 422
+
+
+class AccountNotFound(DomainError):
+    code = "NOT_FOUND"
+    http_status = 404
+
+    def __init__(self, account_ref: str) -> None:
+        super().__init__("Broker account not found")
+        self.account_ref = account_ref

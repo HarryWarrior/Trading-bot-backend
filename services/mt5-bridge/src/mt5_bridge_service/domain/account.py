@@ -6,9 +6,12 @@ from decimal import Decimal
 from enum import StrEnum
 
 from mt5_bridge_service.domain.errors import InvalidHeartbeat
+from mt5_bridge_service.domain.time import ZoneConverter
 
 # The EA beats every 60 s; five missed beats mean the terminal (or the EA) is gone.
 HEARTBEAT_TIMEOUT = timedelta(minutes=5)
+VALID_TRADE_MODES = frozenset({"demo", "contest", "real"})
+VALID_MARGIN_MODES = frozenset({"hedging", "netting"})
 
 
 class AccountStatus(StrEnum):
@@ -23,13 +26,16 @@ def account_ref(login: int, server: str) -> str:
 
 @dataclass(frozen=True)
 class Heartbeat:
-    """What the EA reports every minute."""
+    """What the EA reports periodically (60 s idle, 2 s when live-armed)."""
 
     login: int
     server: str
     balance: Decimal
     equity: Decimal
     terminal_build: int | None = None
+    trade_mode: str | None = None
+    margin_mode: str | None = None
+    broker_timezone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,12 +49,25 @@ class BrokerAccount:
     last_heartbeat: datetime | None
     last_deal_at: datetime | None
     terminal_build: int | None = None
+    trade_mode: str | None = None
+    margin_mode: str | None = None
+    broker_timezone: str | None = None
+    live_armed: bool = False
 
     def __post_init__(self) -> None:
         for name in ("last_heartbeat", "last_deal_at"):
             value = getattr(self, name)
             if value is not None and (value.tzinfo is None or value.utcoffset() is None):
                 raise ValueError(f"{name} must be timezone-aware")
+        if self.trade_mode is not None and self.trade_mode not in VALID_TRADE_MODES:
+            raise InvalidHeartbeat(f"Unsupported trade_mode {self.trade_mode!r}")
+        if self.margin_mode is not None and self.margin_mode not in VALID_MARGIN_MODES:
+            raise InvalidHeartbeat(f"Unsupported margin_mode {self.margin_mode!r}")
+        if self.broker_timezone is not None:
+            try:
+                ZoneConverter(self.broker_timezone)
+            except ValueError as exc:
+                raise InvalidHeartbeat(str(exc)) from exc
 
     def status(self, now: datetime) -> AccountStatus:
         if self.last_heartbeat is not None and now - self.last_heartbeat <= HEARTBEAT_TIMEOUT:
@@ -60,11 +79,14 @@ class BrokerAccount:
         """Build the account state a heartbeat received at ``at`` describes.
 
         Raises:
-            InvalidHeartbeat: If the login is not positive or the server is blank.
+            InvalidHeartbeat: If login/server or optional mode/timezone fields are invalid.
         """
         server = heartbeat.server.strip()
         if heartbeat.login <= 0 or not server:
             raise InvalidHeartbeat("Heartbeat needs a positive login and a server name.")
+        trade_mode = heartbeat.trade_mode.strip().lower() if heartbeat.trade_mode else None
+        margin_mode = heartbeat.margin_mode.strip().lower() if heartbeat.margin_mode else None
+        broker_timezone = heartbeat.broker_timezone.strip() if heartbeat.broker_timezone else None
         return cls(
             user_id=user_id,
             account_ref=account_ref(heartbeat.login, server),
@@ -75,4 +97,7 @@ class BrokerAccount:
             last_heartbeat=at,
             last_deal_at=None,
             terminal_build=heartbeat.terminal_build,
+            trade_mode=trade_mode,
+            margin_mode=margin_mode,
+            broker_timezone=broker_timezone,
         )

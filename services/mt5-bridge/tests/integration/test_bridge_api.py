@@ -52,13 +52,16 @@ def ea_file(tmp_path):
 
 
 @pytest.fixture
-def client(tokens, accounts, journal, clock, ea_file) -> TestClient:
+def client(tokens, accounts, journal, clock, markets, commands, ids, ea_file) -> TestClient:
     app = create_app(
         make_settings(ea_file_path=ea_file),
         journal=journal,
         tokens=tokens,
         accounts=accounts,
         clock=clock,
+        markets=markets,
+        commands=commands,
+        ids=ids,
     )
     return TestClient(app)
 
@@ -336,6 +339,10 @@ def test_heartbeat_upserts_account_and_lists_status(client, clock):
         "balance": 1000.46,
         "equity": 990.1,
         "terminal_build": 4755,
+        "trade_mode": None,
+        "margin_mode": None,
+        "broker_timezone": None,
+        "live_armed": False,
         "last_heartbeat": "2026-01-01T12:00:00Z",
         "last_deal_at": None,
         "status": "connected",

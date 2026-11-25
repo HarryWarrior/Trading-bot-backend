@@ -3,5 +3,8 @@
   "server": "MetaQuotes-Demo",
   "balance": "5135.58",
   "equity": "5135.58",
-  "terminal_build": 4755
+  "terminal_build": 4755,
+  "trade_mode": "demo",
+  "margin_mode": "hedging",
+  "broker_timezone": "America/New_York+7"
 }

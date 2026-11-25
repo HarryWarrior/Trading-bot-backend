@@ -24,20 +24,29 @@
 //| file. It only travels in the request header.                     |
 //+------------------------------------------------------------------+
 #property copyright   "Trading Journal"
-#property version     "1.00"
-#property description "Sends your MT5 deals to your Trading Journal account (spec 002)."
+#property version     "2.00"
+#property description "MT5 bridge EA: deals, market bars/quotes, open positions, and idempotent commands (spec 003)."
 
 //--- inputs
-input string ApiUrl                 = "";    // API origin only, e.g. https://api.example.com (no path)
-input string IngestToken            = "";    // Ingest token created in the web app (shown once)
-input bool   AutoServerOffset       = true;  // Detect broker server time offset to UTC
-input int    ServerUtcOffsetMinutes = 0;     // Used only when AutoServerOffset = false
+input string ApiUrl                 = "";         // API origin only, e.g. https://api.example.com (no path)
+input string IngestToken            = "";         // Ingest token created in the web app (shown once)
+input bool   AutoServerOffset       = true;       // Detect broker server time offset to UTC
+input int    ServerUtcOffsetMinutes = 0;          // Used only when AutoServerOffset = false
+input string StreamSymbols          = "";         // Comma-separated symbols (empty = chart symbol)
+input ENUM_TIMEFRAMES StreamTimeframe = PERIOD_M15; // Candle timeframe streamed for paper/live
+input bool   EnableOrderExecution   = false;      // Opt-in to poll and execute bridge commands
+input string BrokerTimezone         = "";         // Optional e.g. America/New_York+7
 
 //--- contract constants (must match the bridge; checked by test_ea_contract.py)
 #define DEALS_PATH            "/api/v1/mt5-bridge/ingest/deals"
 #define HEARTBEAT_PATH        "/api/v1/mt5-bridge/ingest/heartbeat"
+#define MARKET_PATH           "/api/v1/mt5-bridge/ingest/market"
+#define POSITIONS_PATH        "/api/v1/mt5-bridge/ingest/positions"
+#define COMMANDS_NEXT_PATH    "/api/v1/mt5-bridge/commands/next"
+#define COMMANDS_ACK_PREFIX   "/api/v1/mt5-bridge/commands/"
 #define BATCH_SIZE            200
 #define HEARTBEAT_SECONDS     60
+#define ARMED_POLL_SECONDS    2
 
 //--- local tuning
 #define HTTP_TIMEOUT_MS       15000      // per request
@@ -76,6 +85,10 @@ datetime g_hwm_time = 0;          // newest queued deal time (broker server time
 ulong    g_recent_tickets[];      // tickets queued within the scan overlap window
 datetime g_recent_times[];
 int      g_recent_count = 0;
+int      g_poll_seconds = HEARTBEAT_SECONDS;
+datetime g_last_heartbeat_local = 0;
+string   g_processed_cmd_ids[128];
+int      g_processed_cmd_idx = 0;
 
 //+------------------------------------------------------------------+
 //| Small string helpers                                             |
@@ -234,20 +247,24 @@ string ErrorCodeOf(const string reply)
   }
 
 // Returns the HTTP status, or -1 when the request did not reach the server.
-int Post(const string path, const string body, string &reply)
+int Post(const string path, const string body, string &reply, const string method = "POST")
   {
    char data[];
    char result[];
    string result_headers = "";
    reply = "";
-   int size = StringToCharArray(body, data, 0, WHOLE_ARRAY, CP_UTF8);
-   if(size > 0 && data[size - 1] == 0)
-      ArrayResize(data, size - 1);   // drop the terminating zero: it is not part of the JSON
+   ArrayResize(data, 0);
+   if(StringLen(body) > 0)
+     {
+      int size = StringToCharArray(body, data, 0, WHOLE_ARRAY, CP_UTF8);
+      if(size > 0 && data[size - 1] == 0)
+         ArrayResize(data, size - 1);   // drop the terminating zero: it is not part of the JSON
+     }
    ResetLastError();
-   int status = WebRequest("POST", g_base_url + path, g_headers, HTTP_TIMEOUT_MS, data, result, result_headers);
+   int status = WebRequest(method, g_base_url + path, g_headers, HTTP_TIMEOUT_MS, data, result, result_headers);
    int received = ArraySize(result);
    if(received > 0)
-      reply = CharArrayToString(result, 0, received > 400 ? 400 : received, CP_UTF8);
+      reply = CharArrayToString(result, 0, received > 2048 ? 2048 : received, CP_UTF8);
    if(status == -1)
      {
       int error = GetLastError();
@@ -645,25 +662,447 @@ datetime OverlapStart(const long window)
   }
 
 //+------------------------------------------------------------------+
+//| Account metadata, market data, open positions & command execution|
+//+------------------------------------------------------------------+
+string TradeModeString()
+  {
+   long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   if(mode == ACCOUNT_TRADE_MODE_DEMO)
+      return "demo";
+   if(mode == ACCOUNT_TRADE_MODE_CONTEST)
+      return "contest";
+   return "real";
+  }
+
+string MarginModeString()
+  {
+   long mode = AccountInfoInteger(ACCOUNT_MARGIN_MODE);
+   if(mode == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
+      return "hedging";
+   return "netting";
+  }
+
+string JsonExtractField(const string json, const string key)
+  {
+   string pattern = "\"" + key + "\":";
+   int pos = StringFind(json, pattern);
+   if(pos < 0)
+      return "";
+   pos += StringLen(pattern);
+   int len = StringLen(json);
+   while(pos < len && StringGetCharacter(json, pos) <= 32)
+      pos++;
+   if(pos >= len)
+      return "";
+   ushort first = StringGetCharacter(json, pos);
+   if(first == '"')
+     {
+      int start = pos + 1;
+      int end = start;
+      while(end < len && StringGetCharacter(json, end) != '"')
+         end++;
+      return StringSubstr(json, start, end - start);
+     }
+   int start = pos;
+   int end = start;
+   while(end < len)
+     {
+      ushort c = StringGetCharacter(json, end);
+      if(c == ',' || c == '}' || c == ']' || c <= 32)
+         break;
+      end++;
+     }
+   string raw = StringSubstr(json, start, end - start);
+   return raw == "null" ? "" : raw;
+  }
+
+void UpdateAdaptivePollInterval(const string reply)
+  {
+   string raw = JsonExtractField(reply, "command_poll_interval_seconds");
+   if(raw == "")
+      raw = JsonExtractField(reply, "poll_interval_seconds");
+   int desired = (int)StringToInteger(raw);
+   if(desired < ARMED_POLL_SECONDS)
+      desired = HEARTBEAT_SECONDS;
+   if(desired != g_poll_seconds)
+     {
+      g_poll_seconds = desired;
+      EventSetTimer(g_poll_seconds);
+     }
+  }
+
+string TimeframeName(const ENUM_TIMEFRAMES tf)
+  {
+   if(tf == PERIOD_M1) return "M1";
+   if(tf == PERIOD_M5) return "M5";
+   if(tf == PERIOD_M15) return "M15";
+   if(tf == PERIOD_M30) return "M30";
+   if(tf == PERIOD_H1) return "H1";
+   if(tf == PERIOD_H4) return "H4";
+   if(tf == PERIOD_D1) return "D1";
+   return "M15";
+  }
+
+ENUM_ORDER_TYPE_FILLING SelectFillingMode(const string symbol)
+  {
+   long filling = SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
+   if((filling & SYMBOL_FILLING_FOK) != 0)
+      return ORDER_FILLING_FOK;
+   if((filling & SYMBOL_FILLING_IOC) != 0)
+      return ORDER_FILLING_IOC;
+   return ORDER_FILLING_RETURN;
+  }
+
+bool IsOrderAlreadyProcessed(const string command_id)
+  {
+   if(command_id == "")
+      return false;
+   for(int i = 0; i < 128; i++)
+      if(g_processed_cmd_ids[i] == command_id)
+         return true;
+   string marker = "TB:" + command_id;
+   int pos_total = PositionsTotal();
+   for(int i = 0; i < pos_total; i++)
+     {
+      ulong pticket = PositionGetTicket(i);
+      if(pticket > 0 && PositionGetString(POSITION_COMMENT) == marker)
+         return true;
+     }
+   if(HistorySelect(TimeCurrent() - 86400, TimeCurrent() + 3600))
+     {
+      int dtotal = HistoryDealsTotal();
+      for(int i = 0; i < dtotal; i++)
+        {
+         ulong dticket = HistoryDealGetTicket(i);
+         if(dticket > 0 && HistoryDealGetString(dticket, DEAL_COMMENT) == marker)
+            return true;
+        }
+     }
+   return false;
+  }
+
+void RememberProcessedCommand(const string command_id)
+  {
+   if(command_id == "")
+      return;
+   g_processed_cmd_ids[g_processed_cmd_idx] = command_id;
+   g_processed_cmd_idx = (g_processed_cmd_idx + 1) % 128;
+  }
+
+void PushMarketSnapshot()
+  {
+   if(!g_started || g_stopped || !g_heartbeat_ok)
+      return;
+   int offset = 0;
+   if(!ServerOffsetSeconds(offset))
+      return;
+   string symbols[];
+   int count = 0;
+   if(TrimText(StreamSymbols) == "")
+     {
+      ArrayResize(symbols, 1);
+      symbols[0] = _Symbol;
+      count = 1;
+     }
+   else
+     {
+      string parts[];
+      int n = StringSplit(StreamSymbols, ',', parts);
+      for(int i = 0; i < n; i++)
+        {
+         string s = TrimText(parts[i]);
+         if(s != "")
+           {
+            ArrayResize(symbols, count + 1);
+            symbols[count++] = s;
+           }
+        }
+     }
+   if(count == 0)
+      return;
+
+   string tf_str = TimeframeName(StreamTimeframe);
+   string candles_json = "";
+   string quotes_json = "";
+   for(int i = 0; i < count; i++)
+     {
+      string sym = symbols[i];
+      MqlRates rates[];
+      if(CopyRates(sym, StreamTimeframe, 1, 2, rates) > 0)
+        {
+         for(int b = 0; b < ArraySize(rates); b++)
+           {
+            if(candles_json != "")
+               candles_json += ",";
+            candles_json += "{\"symbol\":" + JsonString(sym) +
+                            ",\"timeframe\":" + JsonString(tf_str) +
+                            ",\"time\":\"" + UtcIso(rates[b].time, offset) + "\"" +
+                            ",\"open\":\"" + Num(rates[b].open) + "\"" +
+                            ",\"high\":\"" + Num(rates[b].high) + "\"" +
+                            ",\"low\":\"" + Num(rates[b].low) + "\"" +
+                            ",\"close\":\"" + Num(rates[b].close) + "\"" +
+                            ",\"tick_volume\":" + IntegerToString((long)rates[b].tick_volume) +
+                            ",\"spread_points\":" + IntegerToString(rates[b].spread) + "}";
+           }
+        }
+      MqlTick tick;
+      if(SymbolInfoTick(sym, tick) && tick.bid > 0 && tick.ask > 0)
+        {
+         if(quotes_json != "")
+            quotes_json += ",";
+         double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
+         int spread_pts = pt > 0 ? (int)MathRound((tick.ask - tick.bid) / pt) : (int)SymbolInfoInteger(sym, SYMBOL_SPREAD);
+         quotes_json += "{\"symbol\":" + JsonString(sym) +
+                        ",\"bid\":\"" + Num(tick.bid) + "\"" +
+                        ",\"ask\":\"" + Num(tick.ask) + "\"" +
+                        ",\"spread_points\":" + IntegerToString(spread_pts) +
+                        ",\"point\":\"" + Num(pt) + "\"" +
+                        ",\"contract_size\":\"" + Num(SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE)) + "\"" +
+                        ",\"volume_min\":\"" + Num(SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN)) + "\"" +
+                        ",\"volume_step\":\"" + Num(SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP)) + "\"" +
+                        ",\"volume_max\":\"" + Num(SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX)) + "\"" +
+                        ",\"tick_time\":\"" + UtcIso(tick.time, offset) + "\"}";
+        }
+     }
+   if(candles_json == "" && quotes_json == "")
+      return;
+   string body = "{\"account_login\":" + IntegerToString(g_login) +
+                 ",\"server\":" + JsonString(g_server) +
+                 ",\"candles\":[" + candles_json + "]" +
+                 ",\"quotes\":[" + quotes_json + "]}";
+   string reply = "";
+   int status = Post(MARKET_PATH, body, reply);
+   if(Classify(status) == SEND_UNAUTHORIZED)
+      StopUnauthorized();
+  }
+
+void PushOpenPositions()
+  {
+   if(!g_started || g_stopped || !g_heartbeat_ok)
+      return;
+   int offset = 0;
+   if(!ServerOffsetSeconds(offset))
+      return;
+   string items = "";
+   int total = PositionsTotal();
+   for(int i = 0; i < total; i++)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      string side = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "BUY" : "SELL";
+      datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
+      if(items != "")
+         items += ",";
+      items += "{\"ticket\":" + IntegerToString((long)ticket) +
+               ",\"symbol\":" + JsonString(PositionGetString(POSITION_SYMBOL)) +
+               ",\"side\":" + JsonString(side) +
+               ",\"volume_lots\":\"" + Num(PositionGetDouble(POSITION_VOLUME)) + "\"" +
+               ",\"open_price\":\"" + Num(PositionGetDouble(POSITION_PRICE_OPEN)) + "\"" +
+               ",\"sl\":" + OptNum(PositionGetDouble(POSITION_SL)) +
+               ",\"tp\":" + OptNum(PositionGetDouble(POSITION_TP)) +
+               ",\"profit\":\"" + Num(PositionGetDouble(POSITION_PROFIT)) + "\"" +
+               ",\"magic\":" + IntegerToString(PositionGetInteger(POSITION_MAGIC)) +
+               ",\"comment\":" + JsonString(PositionGetString(POSITION_COMMENT)) +
+               ",\"opened_at\":\"" + UtcIso(opened, offset) + "\"}";
+     }
+   string body = "{\"account_login\":" + IntegerToString(g_login) +
+                 ",\"server\":" + JsonString(g_server) +
+                 ",\"positions\":[" + items + "]}";
+   string reply = "";
+   int status = Post(POSITIONS_PATH, body, reply);
+   if(Classify(status) == SEND_UNAUTHORIZED)
+      StopUnauthorized();
+  }
+
+void SendCommandAck(const string cmd_id,
+                    const string outcome,
+                    const uint retcode,
+                    const string message,
+                    const ulong deal_ticket,
+                    const ulong pos_ticket,
+                    const double fill_price)
+  {
+   string path = COMMANDS_ACK_PREFIX + cmd_id + "/ack";
+   string body = "{\"outcome\":" + JsonString(outcome) +
+                 ",\"retcode\":" + IntegerToString((long)retcode) +
+                 ",\"message\":" + JsonString(message) +
+                 ",\"deal_ticket\":" + IntegerToString((long)deal_ticket) +
+                 ",\"position_ticket\":" + IntegerToString((long)pos_ticket) +
+                 ",\"fill_price\":" + OptNum(fill_price) + "}";
+   string reply = "";
+   Post(path, body, reply);
+  }
+
+void PollAndExecuteCommand()
+  {
+   if(!EnableOrderExecution || !g_started || g_stopped || !g_heartbeat_ok)
+      return;
+   string query = COMMANDS_NEXT_PATH + "?account_login=" + IntegerToString(g_login) + "&server=" + g_server;
+   string reply = "";
+   int status = Post(query, "", reply, "GET");
+   if(Classify(status) == SEND_UNAUTHORIZED)
+     {
+      StopUnauthorized();
+      return;
+     }
+   if(status < 200 || status >= 300)
+      return;
+   UpdateAdaptivePollInterval(reply);
+
+   string cmd_id = JsonExtractField(reply, "id");
+   string idemp_id = JsonExtractField(reply, "command_id");
+   string action = JsonExtractField(reply, "action");
+   if(cmd_id == "" || action == "")
+      return;
+
+   if(action == "OPEN_MARKET" && IsOrderAlreadyProcessed(idemp_id))
+     {
+      SendCommandAck(cmd_id, "done", TRADE_RETCODE_DONE, "Already processed by EA guard", 0, 0, 0.0);
+      return;
+     }
+
+   string sym = JsonExtractField(reply, "symbol");
+   string side = JsonExtractField(reply, "side");
+   double vol = StringToDouble(JsonExtractField(reply, "volume_lots"));
+   double sl = StringToDouble(JsonExtractField(reply, "sl"));
+   double tp = StringToDouble(JsonExtractField(reply, "tp"));
+   ulong pos_ticket = (ulong)StringToInteger(JsonExtractField(reply, "position_ticket"));
+   long magic = StringToInteger(JsonExtractField(reply, "magic"));
+   string comment = "TB:" + idemp_id;
+
+   MqlTradeRequest request;
+   MqlTradeResult res;
+   ZeroMemory(request);
+   ZeroMemory(res);
+
+   if(action == "CLOSE_POSITION")
+     {
+      if(!PositionSelectByTicket(pos_ticket))
+        {
+         SendCommandAck(cmd_id, "rejected", TRADE_RETCODE_POSITION_CLOSED, "Position not found", 0, pos_ticket, 0.0);
+         return;
+        }
+      string psym = PositionGetString(POSITION_SYMBOL);
+      long ptype = PositionGetInteger(POSITION_TYPE);
+      double pvol = PositionGetDouble(POSITION_VOLUME);
+      request.action = TRADE_ACTION_DEAL;
+      request.position = pos_ticket;
+      request.symbol = psym;
+      request.volume = pvol;
+      request.type = (ptype == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+      request.price = SymbolInfoDouble(psym, request.type == ORDER_TYPE_BUY ? SYMBOL_ASK : SYMBOL_BID);
+      request.deviation = 20;
+      request.magic = (ulong)magic;
+      request.comment = comment;
+      request.type_filling = SelectFillingMode(psym);
+     }
+   else if(action == "MODIFY_SL_TP")
+     {
+      if(!PositionSelectByTicket(pos_ticket))
+        {
+         SendCommandAck(cmd_id, "rejected", TRADE_RETCODE_POSITION_CLOSED, "Position not found", 0, pos_ticket, 0.0);
+         return;
+        }
+      request.action = TRADE_ACTION_SLTP;
+      request.position = pos_ticket;
+      request.symbol = PositionGetString(POSITION_SYMBOL);
+      request.sl = sl;
+      request.tp = tp;
+     }
+   else if(action == "FLATTEN_ALL")
+     {
+      int closed = 0;
+      uint last_rc = TRADE_RETCODE_DONE;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong pt = PositionGetTicket(i);
+         if(pt == 0 || !PositionSelectByTicket(pt))
+            continue;
+         string fsym = PositionGetString(POSITION_SYMBOL);
+         if(sym != "" && sym != "*" && fsym != sym)
+            continue;
+         MqlTradeRequest freq;
+         MqlTradeResult fres;
+         ZeroMemory(freq);
+         ZeroMemory(fres);
+         freq.action = TRADE_ACTION_DEAL;
+         freq.position = pt;
+         freq.symbol = fsym;
+         freq.volume = PositionGetDouble(POSITION_VOLUME);
+         freq.type = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+         freq.price = SymbolInfoDouble(fsym, freq.type == ORDER_TYPE_BUY ? SYMBOL_ASK : SYMBOL_BID);
+         freq.deviation = 30;
+         freq.type_filling = SelectFillingMode(fsym);
+         if(!OrderSend(freq, fres))
+            last_rc = fres.retcode;
+         else
+            closed++;
+        }
+      SendCommandAck(cmd_id, "done", last_rc, "Flattened " + IntegerToString(closed), 0, 0, 0.0);
+      return;
+     }
+   else
+     {
+      SymbolSelect(sym, true);
+      int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      request.action = TRADE_ACTION_DEAL;
+      request.symbol = sym;
+      request.volume = vol;
+      request.type = (side == "SELL") ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+      request.price = SymbolInfoDouble(sym, request.type == ORDER_TYPE_BUY ? SYMBOL_ASK : SYMBOL_BID);
+      request.sl = sl > 0 ? NormalizeDouble(sl, digits) : 0.0;
+      request.tp = tp > 0 ? NormalizeDouble(tp, digits) : 0.0;
+      request.deviation = 20;
+      request.magic = (ulong)magic;
+      request.comment = comment;
+      request.type_filling = SelectFillingMode(sym);
+     }
+
+   bool sent = OrderSend(request, res);
+   uint rc = res.retcode;
+   if(sent && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_PLACED || rc == TRADE_RETCODE_DONE_PARTIAL))
+     {
+      RememberProcessedCommand(idemp_id);
+      SendCommandAck(cmd_id, "done", rc, "Order executed", res.deal, res.order > 0 ? res.order : pos_ticket, res.price);
+     }
+   else if(rc == TRADE_RETCODE_TIMEOUT || rc == TRADE_RETCODE_CONNECTION)
+     {
+      SendCommandAck(cmd_id, "ambiguous", rc, res.comment, res.deal, pos_ticket, res.price);
+     }
+   else
+     {
+      SendCommandAck(cmd_id, "rejected", rc, res.comment, res.deal, pos_ticket, res.price);
+     }
+  }
+
+//+------------------------------------------------------------------+
 //| Heartbeat                                                        |
 //+------------------------------------------------------------------+
 void SendHeartbeat()
   {
    if(!g_started || g_stopped)
       return;
+   string tz_json = TrimText(BrokerTimezone) == "" ? "null" : JsonString(TrimText(BrokerTimezone));
    string body = "{\"account_login\":" + IntegerToString(g_login) +
                  ",\"server\":" + JsonString(g_server) +
                  ",\"balance\":\"" + Num(AccountInfoDouble(ACCOUNT_BALANCE)) + "\"" +
                  ",\"equity\":\"" + Num(AccountInfoDouble(ACCOUNT_EQUITY)) + "\"" +
-                 ",\"terminal_build\":" + IntegerToString(TerminalInfoInteger(TERMINAL_BUILD)) + "}";
+                 ",\"terminal_build\":" + IntegerToString(TerminalInfoInteger(TERMINAL_BUILD)) +
+                 ",\"trade_mode\":" + JsonString(TradeModeString()) +
+                 ",\"margin_mode\":" + JsonString(MarginModeString()) +
+                 ",\"broker_timezone\":" + tz_json + "}";
    string reply = "";
    int status = Post(HEARTBEAT_PATH, body, reply);
    SendOutcome outcome = Classify(status);
    if(outcome == SEND_OK)
+     {
       g_heartbeat_ok = true;
-   if(outcome == SEND_OK)
-      Comment("TradingJournalBridge: connected (", g_login, " @ ", g_server, "), last heartbeat ",
-              TimeToString(TimeLocal(), TIME_DATE | TIME_MINUTES));
+      g_last_heartbeat_local = TimeLocal();
+      UpdateAdaptivePollInterval(reply);
+      Comment("TradingJournalBridge: connected (", g_login, " @ ", g_server, ", ", TradeModeString(),
+              "/", MarginModeString(), "), poll ", g_poll_seconds, "s");
+     }
    else if(outcome == SEND_UNAUTHORIZED)
       StopUnauthorized();
    else if(status != -1)
@@ -689,6 +1128,11 @@ void ResetState()
    g_next_retry = 0;
    g_hwm_time = 0;
    g_recent_count = 0;
+   g_poll_seconds = HEARTBEAT_SECONDS;
+   g_last_heartbeat_local = 0;
+   g_processed_cmd_idx = 0;
+   for(int i = 0; i < 128; i++)
+      g_processed_cmd_ids[i] = "";
    ArrayResize(g_recent_tickets, 0);
    ArrayResize(g_recent_times, 0);
   }
@@ -762,6 +1206,8 @@ bool Startup()
       return true;
    CollectNewDeals(OverlapStart(STARTUP_RESCAN_SECONDS));
    FlushQueue();
+   PushMarketSnapshot();
+   PushOpenPositions();
    return true;
   }
 
@@ -809,12 +1255,16 @@ void OnTimer()
       Startup();
       return;
      }
-   SendHeartbeat();
+   if(g_last_heartbeat_local == 0 || TimeLocal() - g_last_heartbeat_local >= HEARTBEAT_SECONDS)
+      SendHeartbeat();
    if(!g_heartbeat_ok)
       return;
    // Also catches deals whose DEAL_ADD event arrived before the history had them.
    CollectNewDeals(OverlapStart(SCAN_OVERLAP_SECONDS));
    FlushQueue();
+   PushMarketSnapshot();
+   PushOpenPositions();
+   PollAndExecuteCommand();
   }
 
 // A new deal: re-scan the history from the high-water mark (the scan reads the deal's fields

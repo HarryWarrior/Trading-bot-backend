@@ -4,13 +4,33 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from mt5_bridge_service.application.ports.journal import IngestDealsResult
+from mt5_bridge_service.application.use_cases.ingest_market import (
+    MAX_CANDLES_PER_REQUEST,
+    MAX_QUOTES_PER_REQUEST,
+    IngestMarketResult,
+    RawCandleInput,
+    RawQuoteInput,
+)
+from mt5_bridge_service.application.use_cases.ingest_positions import (
+    MAX_POSITIONS_PER_SNAPSHOT,
+    RawPositionInput,
+)
 from mt5_bridge_service.application.use_cases.list_accounts import AccountOverview
 from mt5_bridge_service.domain.account import BrokerAccount, Heartbeat
+from mt5_bridge_service.domain.command import (
+    DEFAULT_COMMAND_TTL_SECONDS,
+    BrokerCommand,
+    CommandAck,
+    CommandAction,
+    CommandStatus,
+)
 from mt5_bridge_service.domain.deal import MAX_DEALS_PER_REQUEST, RawDeal
+from mt5_bridge_service.domain.market import MarketCandle, OpenPositionSnapshot, QuoteSnapshot
 from mt5_bridge_service.domain.token import MAX_NAME_LENGTH, IngestToken
 
 _CENT = Decimal("0.01")
@@ -20,6 +40,10 @@ _TRADE_DEAL_TYPES = (0, 1)
 
 def money(value: Decimal) -> float:
     return float(value.quantize(_CENT, rounding=ROUND_HALF_UP))
+
+
+def _opt_float(value: Decimal | None) -> float | None:
+    return None if value is None else float(value)
 
 
 # --- EA-facing ------------------------------------------------------------------------------
@@ -109,6 +133,9 @@ class HeartbeatIn(BaseModel):
     balance: Decimal
     equity: Decimal
     terminal_build: int | None = Field(default=None, ge=0)
+    trade_mode: Literal["demo", "contest", "real"] | None = None
+    margin_mode: Literal["hedging", "netting"] | None = None
+    broker_timezone: str | None = Field(default=None, max_length=64)
 
     def to_domain(self) -> Heartbeat:
         return Heartbeat(
@@ -117,10 +144,145 @@ class HeartbeatIn(BaseModel):
             balance=self.balance,
             equity=self.equity,
             terminal_build=self.terminal_build,
+            trade_mode=self.trade_mode,
+            margin_mode=self.margin_mode,
+            broker_timezone=self.broker_timezone,
         )
 
 
-# --- user-facing ----------------------------------------------------------------------------
+class MarketCandleIn(BaseModel):
+    symbol: str = Field(min_length=1, max_length=64)
+    timeframe: str = Field(min_length=2, max_length=16)
+    time: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    tick_volume: int = Field(default=0, ge=0)
+    spread_points: int = Field(default=0, ge=0)
+
+    def to_input(self) -> RawCandleInput:
+        return RawCandleInput(
+            symbol=self.symbol,
+            timeframe=self.timeframe,
+            time=self.time,
+            open=self.open,
+            high=self.high,
+            low=self.low,
+            close=self.close,
+            tick_volume=self.tick_volume,
+            spread_points=self.spread_points,
+        )
+
+
+class QuoteIn(BaseModel):
+    symbol: str = Field(min_length=1, max_length=64)
+    bid: Decimal = Field(gt=0)
+    ask: Decimal = Field(gt=0)
+    spread_points: int = Field(default=0, ge=0)
+    point: Decimal = Field(gt=0)
+    contract_size: Decimal = Field(gt=0)
+    volume_min: Decimal = Field(gt=0)
+    volume_step: Decimal = Field(gt=0)
+    volume_max: Decimal = Field(gt=0)
+    tick_time: datetime
+
+    def to_input(self) -> RawQuoteInput:
+        return RawQuoteInput(
+            symbol=self.symbol,
+            bid=self.bid,
+            ask=self.ask,
+            spread_points=self.spread_points,
+            point=self.point,
+            contract_size=self.contract_size,
+            volume_min=self.volume_min,
+            volume_step=self.volume_step,
+            volume_max=self.volume_max,
+            tick_time=self.tick_time,
+        )
+
+
+class IngestMarketIn(BaseModel):
+    account_login: int = Field(gt=0)
+    server: str = Field(min_length=1, max_length=128)
+    candles: list[MarketCandleIn] = Field(default_factory=list, max_length=MAX_CANDLES_PER_REQUEST)
+    quotes: list[QuoteIn] = Field(default_factory=list, max_length=MAX_QUOTES_PER_REQUEST)
+
+
+class IngestMarketOut(BaseModel):
+    candles_upserted: int
+    quotes_upserted: int
+
+    @classmethod
+    def from_domain(cls, result: IngestMarketResult) -> IngestMarketOut:
+        return cls(
+            candles_upserted=result.candles_upserted,
+            quotes_upserted=result.quotes_upserted,
+        )
+
+
+class OpenPositionIn(BaseModel):
+    ticket: int = Field(gt=0)
+    symbol: str = Field(min_length=1, max_length=64)
+    side: Literal["BUY", "SELL"]
+    volume_lots: Decimal = Field(gt=0)
+    open_price: Decimal = Field(gt=0)
+    sl: Decimal | None = None
+    tp: Decimal | None = None
+    profit: Decimal = Decimal(0)
+    magic: int = 3001
+    comment: str = Field(default="", max_length=128)
+    opened_at: AwareDatetime
+
+    def to_input(self) -> RawPositionInput:
+        return RawPositionInput(
+            ticket=self.ticket,
+            symbol=self.symbol,
+            side=self.side,
+            volume_lots=self.volume_lots,
+            open_price=self.open_price,
+            sl=self.sl,
+            tp=self.tp,
+            profit=self.profit,
+            magic=self.magic,
+            comment=self.comment,
+            opened_at=self.opened_at,
+        )
+
+
+class IngestPositionsIn(BaseModel):
+    account_login: int = Field(gt=0)
+    server: str = Field(min_length=1, max_length=128)
+    positions: list[OpenPositionIn] = Field(
+        default_factory=list, max_length=MAX_POSITIONS_PER_SNAPSHOT
+    )
+
+
+class IngestPositionsOut(BaseModel):
+    account_ref: str
+    positions_count: int
+
+
+class CommandAckIn(BaseModel):
+    outcome: Literal["done", "rejected", "ambiguous"]
+    retcode: int | None = None
+    message: str = Field(default="", max_length=256)
+    deal_ticket: int | None = Field(default=None, ge=0)
+    position_ticket: int | None = Field(default=None, ge=0)
+    fill_price: Decimal | None = None
+
+    def to_domain(self) -> CommandAck:
+        return CommandAck(
+            outcome=self.outcome,
+            retcode=self.retcode,
+            message=self.message,
+            deal_ticket=self.deal_ticket,
+            position_ticket=self.position_ticket,
+            fill_price=self.fill_price,
+        )
+
+
+# --- user-facing & internal -----------------------------------------------------------------
 
 
 class CreateTokenIn(BaseModel):
@@ -169,6 +331,10 @@ class AccountOut(BaseModel):
     balance: float
     equity: float
     terminal_build: int | None
+    trade_mode: str | None = None
+    margin_mode: str | None = None
+    broker_timezone: str | None = None
+    live_armed: bool = False
     last_heartbeat: datetime | None
     last_deal_at: datetime | None
     status: str
@@ -182,6 +348,10 @@ class AccountOut(BaseModel):
             balance=money(account.balance),
             equity=money(account.equity),
             terminal_build=account.terminal_build,
+            trade_mode=account.trade_mode,
+            margin_mode=account.margin_mode,
+            broker_timezone=account.broker_timezone,
+            live_armed=account.live_armed,
             last_heartbeat=account.last_heartbeat,
             last_deal_at=account.last_deal_at,
             status=status,
@@ -194,3 +364,201 @@ class AccountOut(BaseModel):
 
 class AccountEnvelope(BaseModel):
     account: AccountOut
+    command_poll_interval_seconds: int = 60
+
+
+class ArmAccountIn(BaseModel):
+    armed: bool
+
+
+class MarketCandleOut(BaseModel):
+    account_ref: str
+    symbol: str
+    timeframe: str
+    time: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    tick_volume: int
+    spread_points: int
+
+    @classmethod
+    def from_domain(cls, c: MarketCandle) -> MarketCandleOut:
+        return cls(
+            account_ref=c.account_ref,
+            symbol=c.symbol,
+            timeframe=c.timeframe,
+            time=c.time,
+            open=float(c.open),
+            high=float(c.high),
+            low=float(c.low),
+            close=float(c.close),
+            tick_volume=c.tick_volume,
+            spread_points=c.spread_points,
+        )
+
+
+class QuoteOut(BaseModel):
+    account_ref: str
+    symbol: str
+    bid: float
+    ask: float
+    spread_points: int
+    point: float
+    contract_size: float
+    volume_min: float
+    volume_step: float
+    volume_max: float
+    tick_time: datetime
+    received_at: datetime
+
+    @classmethod
+    def from_domain(cls, q: QuoteSnapshot) -> QuoteOut:
+        return cls(
+            account_ref=q.account_ref,
+            symbol=q.symbol,
+            bid=float(q.bid),
+            ask=float(q.ask),
+            spread_points=q.spread_points,
+            point=float(q.point),
+            contract_size=float(q.contract_size),
+            volume_min=float(q.volume_min),
+            volume_step=float(q.volume_step),
+            volume_max=float(q.volume_max),
+            tick_time=q.tick_time,
+            received_at=q.received_at,
+        )
+
+
+class OpenPositionOut(BaseModel):
+    account_ref: str
+    ticket: int
+    symbol: str
+    side: str
+    volume_lots: float
+    open_price: float
+    sl: float | None
+    tp: float | None
+    profit: float
+    magic: int
+    comment: str
+    opened_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_domain(cls, p: OpenPositionSnapshot) -> OpenPositionOut:
+        return cls(
+            account_ref=p.account_ref,
+            ticket=p.ticket,
+            symbol=p.symbol,
+            side=p.side,
+            volume_lots=float(p.volume_lots),
+            open_price=float(p.open_price),
+            sl=_opt_float(p.sl),
+            tp=_opt_float(p.tp),
+            profit=money(p.profit),
+            magic=p.magic,
+            comment=p.comment,
+            opened_at=p.opened_at,
+            updated_at=p.updated_at,
+        )
+
+
+class EnqueueCommandIn(BaseModel):
+    user_id: str = Field(min_length=1, max_length=128)
+    account_ref: str = Field(min_length=3, max_length=128)
+    command_id: str = Field(min_length=1, max_length=128)
+    deployment_id: str = Field(min_length=1, max_length=128)
+    action: CommandAction
+    symbol: str = Field(default="", max_length=64)
+    side: Literal["BUY", "SELL"] | None = None
+    volume_lots: Decimal | None = Field(default=None, gt=0)
+    sl: Decimal | None = None
+    tp: Decimal | None = None
+    position_ticket: int | None = Field(default=None, gt=0)
+    magic: int = 3001
+    comment: str = Field(default="", max_length=64)
+    ttl_seconds: int = Field(default=DEFAULT_COMMAND_TTL_SECONDS, gt=0, le=3600)
+
+
+class BrokerCommandOut(BaseModel):
+    id: str
+    user_id: str
+    account_ref: str
+    command_id: str
+    deployment_id: str
+    action: str
+    symbol: str
+    side: str | None
+    volume_lots: float | None
+    sl: float | None
+    tp: float | None
+    position_ticket: int | None
+    magic: int
+    comment: str
+    status: str
+    retcode: int | None
+    retcode_class: str | None
+    message: str
+    deal_ticket: int | None
+    fill_price: float | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    lease_expires_at: datetime | None
+    expires_at: datetime | None
+
+    @classmethod
+    def from_domain(cls, cmd: BrokerCommand) -> BrokerCommandOut:
+        return cls(
+            id=cmd.id,
+            user_id=cmd.user_id,
+            account_ref=cmd.account_ref,
+            command_id=cmd.command_id,
+            deployment_id=cmd.deployment_id,
+            action=cmd.action.value,
+            symbol=cmd.symbol,
+            side=cmd.side,
+            volume_lots=_opt_float(cmd.volume_lots),
+            sl=_opt_float(cmd.sl),
+            tp=_opt_float(cmd.tp),
+            position_ticket=cmd.position_ticket,
+            magic=cmd.magic,
+            comment=cmd.comment,
+            status=cmd.status.value,
+            retcode=cmd.retcode,
+            retcode_class=cmd.retcode_class.value if cmd.retcode_class else None,
+            message=cmd.message,
+            deal_ticket=cmd.deal_ticket,
+            fill_price=_opt_float(cmd.fill_price),
+            created_at=cmd.created_at,
+            updated_at=cmd.updated_at,
+            lease_expires_at=cmd.lease_expires_at,
+            expires_at=cmd.expires_at,
+        )
+
+
+class CommandEnvelope(BaseModel):
+    command: BrokerCommandOut
+    created: bool | None = None
+
+
+class NextCommandEnvelope(BaseModel):
+    command: BrokerCommandOut | None
+    poll_interval_seconds: int
+
+
+class CandleListOut(BaseModel):
+    items: list[MarketCandleOut]
+
+
+class QuoteListOut(BaseModel):
+    items: list[QuoteOut]
+
+
+class PositionListOut(BaseModel):
+    items: list[OpenPositionOut]
+
+
+class CommandStatusFilter(BaseModel):
+    status: CommandStatus | None = None

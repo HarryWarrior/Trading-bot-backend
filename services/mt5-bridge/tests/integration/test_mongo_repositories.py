@@ -8,10 +8,19 @@ import pytest
 import pytest_asyncio
 
 from mt5_bridge_service.adapters.outbound.mongo_accounts import MongoAccountRepository
+from mt5_bridge_service.adapters.outbound.mongo_commands import MongoCommandRepository
+from mt5_bridge_service.adapters.outbound.mongo_markets import MongoMarketRepository
 from mt5_bridge_service.adapters.outbound.mongo_tokens import MongoTokenRepository
 from mt5_bridge_service.adapters.outbound.system_clock import SystemClock
 from mt5_bridge_service.adapters.outbound.uuid_ids import UuidIdGenerator
 from mt5_bridge_service.domain.account import BrokerAccount, Heartbeat
+from mt5_bridge_service.domain.command import (
+    BrokerCommand,
+    CommandAck,
+    CommandAction,
+    CommandStatus,
+)
+from mt5_bridge_service.domain.market import MarketCandle, OpenPositionSnapshot, QuoteSnapshot
 from mt5_bridge_service.domain.token import IngestToken, hash_token
 from trading_shared.mongo import create_mongo_client
 
@@ -179,3 +188,95 @@ async def test_touch_last_deal_only_raises_it_and_only_for_owner(accounts, db):
     await accounts.upsert_heartbeat(_account("u1", at=newer + timedelta(minutes=1)))
     [mine] = await accounts.list_for_user("u1")
     assert mine.last_deal_at == newer
+
+
+async def test_mongo_market_and_command_repositories_roundtrip(db):
+    markets = MongoMarketRepository(db)
+    commands = MongoCommandRepository(db)
+    await markets.create_indexes()
+    await commands.create_indexes()
+
+    candle = MarketCandle(
+        user_id="u1",
+        account_ref="123@Broker-Demo",
+        symbol="EURUSD",
+        timeframe="M15",
+        time=T0,
+        open=Decimal("1.1000"),
+        high=Decimal("1.1020"),
+        low=Decimal("1.0990"),
+        close=Decimal("1.1015"),
+        tick_volume=150,
+        spread_points=10,
+    )
+    assert await markets.upsert_candles([candle, candle]) == 2
+    assert len(await markets.list_candles("u1", symbol="EURUSD", timeframe="M15")) == 1
+    assert await markets.list_candles("u2", symbol="EURUSD", timeframe="M15") == []
+
+    quote = QuoteSnapshot(
+        user_id="u1",
+        account_ref="123@Broker-Demo",
+        symbol="EURUSD",
+        bid=Decimal("1.1014"),
+        ask=Decimal("1.1015"),
+        spread_points=10,
+        point=Decimal("0.00001"),
+        contract_size=Decimal("100000"),
+        volume_min=Decimal("0.01"),
+        volume_step=Decimal("0.01"),
+        volume_max=Decimal("100.00"),
+        tick_time=T0,
+        received_at=T0,
+    )
+    await markets.upsert_quotes([quote])
+    assert len(await markets.list_quotes("u1")) == 1
+
+    pos = OpenPositionSnapshot(
+        user_id="u1",
+        account_ref="123@Broker-Demo",
+        ticket=777,
+        symbol="EURUSD",
+        side="BUY",
+        volume_lots=Decimal("0.20"),
+        open_price=Decimal("1.1015"),
+        sl=Decimal("1.0950"),
+        tp=None,
+        profit=Decimal("0.00"),
+        magic=3001,
+        comment="TB:cmd-1",
+        opened_at=T0,
+        updated_at=T0,
+    )
+    await markets.replace_open_positions("u1", "123@Broker-Demo", [pos])
+    assert [p.ticket for p in await markets.list_positions("u1")] == [777]
+    await markets.replace_open_positions("u1", "123@Broker-Demo", [])
+    assert await markets.list_positions("u1") == []
+
+    cmd = BrokerCommand.create(
+        id="c1",
+        user_id="u1",
+        account_ref="123@Broker-Demo",
+        command_id="cmd-1",
+        deployment_id="dep-1",
+        action=CommandAction.OPEN_MARKET,
+        symbol="EURUSD",
+        side="BUY",
+        volume_lots=Decimal("0.10"),
+        now=T0,
+    )
+    stored, created = await commands.enqueue_idempotent(cmd)
+    assert created is True
+    dup, created2 = await commands.enqueue_idempotent(replace(cmd, id="c-dup"))
+    assert created2 is False
+    assert dup.id == "c1"
+
+    leased = await commands.lease_next("u1", "123@Broker-Demo", T0 + timedelta(seconds=1), 15)
+    assert leased is not None and leased.status == CommandStatus.LEASED
+    acked = await commands.ack_command(
+        "u1",
+        "c1",
+        CommandAck(outcome="done", retcode=10009, deal_ticket=90, position_ticket=777),
+        T0 + timedelta(seconds=2),
+    )
+    assert acked.status == CommandStatus.ACKED_DONE
+    assert acked.position_ticket == 777

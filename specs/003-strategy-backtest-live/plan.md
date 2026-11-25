@@ -88,12 +88,12 @@
   - User endpoints (JWT): `GET /candles`, `GET /quotes`, `GET /positions`, `GET /commands`.
   - Service-key endpoints (`X-Service-Key`): `POST /commands`, `GET /commands/{id}`, `GET /internal/market/candles`, `GET /internal/accounts/{account_ref}/positions`, `GET /internal/accounts/{account_ref}`.
 
-- [ ] **Step 1:** Write failing unit tests for `ZoneConverter`, `BrokerCommand` state transitions (`PENDING → LEASED → ACKED_DONE | ACKED_REJECTED | AMBIGUOUS_TIMEOUT | EXPIRED`), `TRADE_RETCODE_*` mapping, `CLOSE_POSITION` requiring `position_ticket`, and `MarketCandle`/`QuoteTick` deduplication.
-- [ ] **Step 2:** Run `pytest services/mt5-bridge/tests/unit -v` → FAIL.
-- [ ] **Step 3:** Implement domain, ports, use cases, Mongo adapters (unique indexes on `(user_id, command_id)` and `(user_id, account_ref, symbol, timeframe, time)`), and HTTP routes.
-- [ ] **Step 4:** Extend `test_ea_contract.py` with failing tests for new EA payloads (`market.json`, `positions.json`, `command_ack.json`), `GET /commands/next`, `IsOrderAlreadyProcessed`, `position=ticket` close, `filling_mode` bitmask, and secret-leak guards; then update `TradingJournalBridge.mq5` and `sample_payloads/` until all pass.
-- [ ] **Step 5:** Write & run `test_bridge_commands_api.py` (TestClient + Mongo) + Ruff → PASS.
-- [ ] **Step 6:** Commit `feat(mt5-bridge): command queue, market/position ingest, and EA v2`.
+- [x] **Step 1:** Write failing unit tests for `ZoneConverter`, `BrokerCommand` state transitions (`PENDING → LEASED → ACKED_DONE | ACKED_REJECTED | AMBIGUOUS_TIMEOUT | EXPIRED`), `TRADE_RETCODE_*` mapping, `CLOSE_POSITION` requiring `position_ticket`, and `MarketCandle`/`QuoteTick` deduplication.
+- [x] **Step 2:** Run `pytest services/mt5-bridge/tests/unit -v` → FAIL.
+- [x] **Step 3:** Implement domain, ports, use cases, Mongo adapters (unique indexes on `(user_id, command_id)` and `(user_id, account_ref, symbol, timeframe, time)`), and HTTP routes.
+- [x] **Step 4:** Extend `test_ea_contract.py` with failing tests for new EA payloads (`market.json`, `positions.json`, `command_ack.json`), `GET /commands/next`, `IsOrderAlreadyProcessed`, `position=ticket` close, `filling_mode` bitmask, and secret-leak guards; then update `TradingJournalBridge.mq5` and `sample_payloads/` until all pass.
+- [x] **Step 5:** Write & run `test_bridge_commands_api.py` (TestClient + Mongo) + Ruff → PASS.
+- [x] **Step 6:** Commit `feat(mt5-bridge): command queue, market/position ingest, and EA v2`.
 
 ---
 

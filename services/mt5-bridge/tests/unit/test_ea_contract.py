@@ -17,13 +17,26 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from mt5_bridge_service.adapters.inbound.http.schemas import DealIn, HeartbeatIn, IngestDealsIn
+from mt5_bridge_service.adapters.inbound.http.schemas import (
+    CommandAckIn,
+    DealIn,
+    HeartbeatIn,
+    IngestDealsIn,
+    IngestMarketIn,
+    IngestPositionsIn,
+    MarketCandleIn,
+    OpenPositionIn,
+    QuoteIn,
+)
 from mt5_bridge_service.domain.deal import MAX_DEALS_PER_REQUEST
 
 EA_DIR = Path(__file__).resolve().parents[2] / "ea"
 EA_SOURCE = EA_DIR / "TradingJournalBridge.mq5"
 DEALS_FIXTURE = EA_DIR / "sample_payloads" / "deals.json"
 HEARTBEAT_FIXTURE = EA_DIR / "sample_payloads" / "heartbeat.json"
+MARKET_FIXTURE = EA_DIR / "sample_payloads" / "market.json"
+POSITIONS_FIXTURE = EA_DIR / "sample_payloads" / "positions.json"
+COMMAND_ACK_FIXTURE = EA_DIR / "sample_payloads" / "command_ack.json"
 
 UTC_ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 DECIMAL_STRING = re.compile(r"^-?\d+(\.\d+)?$")
@@ -314,3 +327,56 @@ def test_no_backfill_or_flush_before_the_first_heartbeat_succeeded():
         body = _function_body(code, name)
         assert "g_heartbeat_ok" in body, name
         assert body.index("g_heartbeat_ok") < body.index("CollectNewDeals"), name
+
+
+# --- Spec 003 EA v2 contract (market, positions, commands, hedging close, safety) -----------
+
+
+def test_v2_fixtures_parse_with_bridge_schemas():
+    market_raw = _load(MARKET_FIXTURE)
+    market_body = IngestMarketIn.model_validate(market_raw)
+    assert set(market_raw) == set(IngestMarketIn.model_fields)
+    assert set(market_raw["candles"][0]) == set(MarketCandleIn.model_fields)
+    assert set(market_raw["quotes"][0]) == set(QuoteIn.model_fields)
+    assert len(market_body.candles) == 1 and len(market_body.quotes) == 1
+
+    pos_raw = _load(POSITIONS_FIXTURE)
+    pos_body = IngestPositionsIn.model_validate(pos_raw)
+    assert set(pos_raw) == set(IngestPositionsIn.model_fields)
+    assert set(pos_raw["positions"][0]) == set(OpenPositionIn.model_fields)
+    assert pos_body.positions[0].ticket == 99112233
+
+    ack_raw = _load(COMMAND_ACK_FIXTURE)
+    ack_body = CommandAckIn.model_validate(ack_raw)
+    assert set(ack_raw) == set(CommandAckIn.model_fields)
+    assert ack_body.outcome == "done"
+
+
+def test_ea_v2_uses_command_and_market_paths_and_fields():
+    source = _ea_source()
+    for path in (
+        '"/api/v1/mt5-bridge/ingest/market"',
+        '"/api/v1/mt5-bridge/ingest/positions"',
+        '"/api/v1/mt5-bridge/commands/next"',
+        '"/api/v1/mt5-bridge/commands/"',
+    ):
+        assert path in source, path
+    v2_fields = (
+        set(MarketCandleIn.model_fields)
+        | set(QuoteIn.model_fields)
+        | set(OpenPositionIn.model_fields)
+        | set(CommandAckIn.model_fields)
+        | {"candles", "quotes", "positions"}
+    )
+    for field in v2_fields:
+        assert f'\\"{field}\\":' in source, field
+
+
+def test_ea_v2_safety_guards_present():
+    source = _ea_source()
+    assert "IsOrderAlreadyProcessed" in source
+    assert "request.position" in source
+    assert "SYMBOL_FILLING_MODE" in source
+    assert "command_poll_interval_seconds" in source
+    assert "ACCOUNT_MARGIN_MODE_RETAIL_HEDGING" in source
+    assert "ACCOUNT_TRADE_MODE_DEMO" in source

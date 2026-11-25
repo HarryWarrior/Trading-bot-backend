@@ -7,7 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from mt5_bridge_service.adapters.inbound.http.router import register_bridge_error_mapping, router
 from mt5_bridge_service.application.ports.accounts import AccountRepository
 from mt5_bridge_service.application.ports.clock import Clock
+from mt5_bridge_service.application.ports.commands import CommandRepository
+from mt5_bridge_service.application.ports.ids import IdGenerator
 from mt5_bridge_service.application.ports.journal import JournalGateway
+from mt5_bridge_service.application.ports.markets import MarketRepository
 from mt5_bridge_service.application.ports.tokens import TokenRepository
 from mt5_bridge_service.bootstrap import build_container
 from mt5_bridge_service.settings import BridgeSettings
@@ -22,10 +25,22 @@ def create_app(
     tokens: TokenRepository | None = None,
     accounts: AccountRepository | None = None,
     clock: Clock | None = None,
+    markets: MarketRepository | None = None,
+    commands: CommandRepository | None = None,
+    ids: IdGenerator | None = None,
 ) -> FastAPI:
     settings = settings or BridgeSettings()
     configure_logging(settings.log_level)
-    container = build_container(settings, journal, tokens, accounts, clock)
+    container = build_container(
+        settings,
+        journal=journal,
+        tokens=tokens,
+        accounts=accounts,
+        clock=clock,
+        markets=markets,
+        commands=commands,
+        ids=ids,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

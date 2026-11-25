@@ -44,15 +44,26 @@ class MongoAccountRepository:
                     "balance": Decimal128(account.balance),
                     "equity": Decimal128(account.equity),
                     "terminal_build": account.terminal_build,
+                    "trade_mode": account.trade_mode,
+                    "margin_mode": account.margin_mode,
+                    "broker_timezone": account.broker_timezone,
                     "last_heartbeat": account.last_heartbeat,
                     "updated_at": now,
                 },
-                "$setOnInsert": {"created_at": now, "last_deal_at": None},
+                "$setOnInsert": {
+                    "created_at": now,
+                    "last_deal_at": None,
+                    "live_armed": False,
+                },
             },
             upsert=True,
             return_document=ReturnDocument.AFTER,
         )
         return self._to_domain(doc)
+
+    async def get_account(self, user_id: str, account_ref: str) -> BrokerAccount | None:
+        doc = await self._col.find_one({"user_id": user_id, "account_ref": account_ref})
+        return None if doc is None else self._to_domain(doc)
 
     async def list_for_user(self, user_id: str) -> list[BrokerAccount]:
         cursor = self._col.find({"user_id": user_id}).sort("account_ref", ASCENDING)
@@ -63,6 +74,16 @@ class MongoAccountRepository:
         await self._col.update_one(
             {"user_id": user_id, "account_ref": account_ref}, {"$max": {"last_deal_at": at}}
         )
+
+    async def set_live_armed(
+        self, user_id: str, account_ref: str, armed: bool
+    ) -> BrokerAccount | None:
+        doc = await self._col.find_one_and_update(
+            {"user_id": user_id, "account_ref": account_ref},
+            {"$set": {"live_armed": armed}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return None if doc is None else self._to_domain(doc)
 
     @staticmethod
     def _to_domain(doc: dict[str, Any]) -> BrokerAccount:
@@ -76,6 +97,10 @@ class MongoAccountRepository:
             last_heartbeat=doc.get("last_heartbeat"),
             last_deal_at=doc.get("last_deal_at"),
             terminal_build=doc.get("terminal_build"),
+            trade_mode=doc.get("trade_mode"),
+            margin_mode=doc.get("margin_mode"),
+            broker_timezone=doc.get("broker_timezone"),
+            live_armed=bool(doc.get("live_armed", False)),
         )
 
 

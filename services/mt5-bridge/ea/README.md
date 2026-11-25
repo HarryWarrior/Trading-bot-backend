@@ -1,10 +1,13 @@
 # TradingJournalBridge EA (MQL5)
 
-Expert Advisor that pushes your raw MT5 deals and a heartbeat to the `mt5-bridge` API
-(spec 002). Written from scratch on native `WebRequest`: no DLL, so "Allow DLL imports" stays off.
+Expert Advisor that pushes your raw MT5 deals, heartbeat (`trade_mode`, `margin_mode`,
+`broker_timezone`), closed candles/quotes, and open positions to `mt5-bridge` (specs 002 & 003),
+and optionally polls `/commands/next` to execute approved live commands with hedging ticket
+isolation and filling-mode detection. Written from scratch on native `WebRequest`: no DLL, so
+"Allow DLL imports" stays off.
 
-Status: source written, *(awaiting compile and real-account verification, Task 8)*. It has
-not been compiled or run yet; see [Limitations](#limitations).
+Status: v2 source written *(awaiting MetaEditor compile and real/demo account verification)*. It
+has not been compiled or run yet; see [Limitations](#limitations).
 
 ## What it does
 
@@ -16,8 +19,13 @@ not been compiled or run yet; see [Limitations](#limitations).
    `OnTimer` and `OnTradeTransaction` act only while the terminal account (login and server) is the one the EA started with.
 2. `OnTradeTransaction` (`TRADE_TRANSACTION_DEAL_ADD`): re-scans the history from the high-water
    mark, queues the new deal in the file, then sends it.
-3. `OnTimer` every 60 s: heartbeat (login, server, balance, equity, terminal build), a history
-   re-scan (catches events missed or arriving before the history had the deal) and a queue flush.
+3. `OnTimer` (adaptive `60 s` idle, `2 s` when armed live via `command_poll_interval_seconds`):
+   - Every 60 s: sends heartbeat (`balance`, `equity`, `trade_mode`, `margin_mode`, `broker_timezone`).
+   - Re-scans deals, flushes queue, pushes closed candles & quotes (`POST /ingest/market`),
+     and syncs open positions (`POST /ingest/positions`).
+   - When `EnableOrderExecution = true`: polls `GET /commands/next`, runs `IsOrderAlreadyProcessed`
+     before `OPEN_MARKET`, sets `request.position = position_ticket` for `CLOSE_POSITION`/`MODIFY_SL_TP`
+     (MT5 Hedging-safe), selects `SYMBOL_FILLING_MODE`, and reports `POST /commands/{id}/ack`.
 
 Payloads are exactly the ones in [`sample_payloads/`](sample_payloads) (checked by
 `tests/unit/test_ea_contract.py` against the bridge request schemas): times in UTC ISO
