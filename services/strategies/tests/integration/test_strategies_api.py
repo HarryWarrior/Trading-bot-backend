@@ -1,0 +1,135 @@
+"""Integration tests for strategies HTTP API + MongoStrategyRepository."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import jwt
+import pytest
+from fastapi.testclient import TestClient
+from pymongo import MongoClient
+
+from strategies_service.main import create_app
+from strategies_service.settings import StrategiesSettings
+
+MONGO_URL = "mongodb://localhost:27017"
+SECRET = "test-secret-key-with-enough-length-0123456789"
+SERVICE_KEY = "test-ingest-service-key-with-enough-length-0123456789"
+BASE = "/api/v1/strategies"
+
+
+def auth(user_id: str = "alice") -> dict[str, str]:
+    now = datetime.now(UTC)
+    claims = {
+        "sub": user_id,
+        "email": f"{user_id}@mail.com",
+        "role": "user",
+        "iat": now,
+        "exp": now + timedelta(minutes=15),
+    }
+    return {"Authorization": f"Bearer {jwt.encode(claims, SECRET, algorithm='HS256')}"}
+
+
+@pytest.fixture
+def client():
+    sync_client = MongoClient(MONGO_URL, serverSelectionTimeoutMS=1500)
+    try:
+        sync_client.admin.command("ping")
+    except Exception:
+        sync_client.close()
+        pytest.skip("MongoDB is not reachable at localhost:27017")
+    db_name = f"test_strategies_{uuid.uuid4().hex}"
+    app = create_app(
+        StrategiesSettings(
+            _env_file=None,
+            environment="test",
+            mongodb_url=MONGO_URL,
+            database_name=db_name,
+            jwt_secret_key=SECRET,
+            ingest_service_key=SERVICE_KEY,
+        )
+    )
+    try:
+        with TestClient(app) as tc:
+            yield tc
+    finally:
+        sync_client.drop_database(db_name)
+        sync_client.close()
+
+
+def test_strategies_lifecycle_and_tenant_isolation(client: TestClient):
+    cat = client.get(f"{BASE}/catalog", headers=auth("alice"))
+    assert cat.status_code == 200
+    assert len(cat.json()["data"]["items"]) >= 2
+
+    created = client.post(
+        BASE,
+        json={
+            "name": "EURUSD Trend",
+            "template_key": "ema_atr_trend",
+            "params": {"fast_period": 5, "slow_period": 12, "atr_period": 4},
+        },
+        headers=auth("alice"),
+    )
+    assert created.status_code == 201, created.text
+    strat_id = created.json()["data"]["strategy"]["id"]
+    v1_id = created.json()["data"]["version"]["id"]
+
+    # Duplicate name for same user -> 409
+    dup = client.post(
+        BASE,
+        json={"name": "EURUSD Trend", "template_key": "ema_atr_trend", "params": {}},
+        headers=auth("alice"),
+    )
+    assert dup.status_code == 409
+    assert dup.json()["error"]["code"] == "DUPLICATE_STRATEGY_NAME"
+
+    # Bob cannot read or version Alice's strategy
+    assert client.get(f"{BASE}/{strat_id}", headers=auth("bob")).status_code == 404
+    assert (
+        client.post(
+            f"{BASE}/{strat_id}/versions", json={"params": {}}, headers=auth("bob")
+        ).status_code
+        == 404
+    )
+    assert client.get(BASE, headers=auth("bob")).json()["data"]["items"] == []
+
+    # Alice adds v2
+    v2 = client.post(
+        f"{BASE}/{strat_id}/versions",
+        json={"params": {"fast_period": 3, "slow_period": 8, "atr_period": 4}, "notes": "fast"},
+        headers=auth("alice"),
+    )
+    assert v2.status_code == 201
+    v2_id = v2.json()["data"]["version"]["id"]
+    assert v2.json()["data"]["version"]["version_number"] == 2
+
+    # Internal signals endpoint requires service key
+    t0 = datetime(2026, 3, 2, 8, 0, tzinfo=UTC)
+    closes = ["1.10500"] * 10 + ["1.10100", "1.09900", "1.10300", "1.10900"]
+    bars = [
+        {
+            "time": (t0 + timedelta(minutes=15 * i)).isoformat().replace("+00:00", "Z"),
+            "open": c,
+            "high": str(float(c) + 0.0005),
+            "low": str(float(c) - 0.0005),
+            "close": c,
+            "volume": 100,
+        }
+        for i, c in enumerate(closes)
+    ]
+    unauth = client.post(
+        f"{BASE}/internal/signals",
+        json={"user_id": "alice", "strategy_id": strat_id, "version_id": v1_id, "bars": bars},
+    )
+    assert unauth.status_code == 403
+
+    sigs = client.post(
+        f"{BASE}/internal/signals",
+        json={"user_id": "alice", "strategy_id": strat_id, "version_id": v2_id, "bars": bars},
+        headers={"X-Service-Key": SERVICE_KEY},
+    )
+    assert sigs.status_code == 200, sigs.text
+    assert len(sigs.json()["data"]["signals"]) == len(bars)
+    assert any(s["desired_side"] == "BUY" for s in sigs.json()["data"]["signals"])

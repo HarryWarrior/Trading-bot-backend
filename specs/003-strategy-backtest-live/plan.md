@@ -62,12 +62,12 @@
   - `evaluate_strategy(template_key: str, params: dict, view: CausalMarketView, open_positions: list[OpenPositionView]) -> list[OrderIntent]`
   - HTTP `/api/v1/strategies` (`GET /catalog`, `POST /`, `GET /`, `GET /{strategy_id}`, `POST /{strategy_id}/versions`, `GET /{strategy_id}/versions`, `POST /{strategy_id}/versions/{version_id}/evaluate`)
 
-- [ ] **Step 1:** Copy `services/_template` to `services/strategies`, rename identifiers/ports, register `strategies_service` in `pyproject.toml`, `scripts/dev.ps1`, and `AGENTS.md`, and install editable into `.venv`.
-- [ ] **Step 2:** Write failing unit tests `test_causality_and_catalog.py` (verifying `CausalMarketView` cannot read future bars `i+1`, invalid strategy params fail validation, `ema_atr_trend` and `rsi_mean_reversion` emit deterministic `OrderIntent`s including hedging `CLOSE_POSITION(position_ticket)`) and `test_use_cases.py` (multi-tenant isolation, duplicate name `409`, version increment).
-- [ ] **Step 3:** Run `pytest services/strategies/tests/unit -v` → FAIL (modules missing).
-- [ ] **Step 4:** Implement `domain/`, `application/`, `adapters/`, `bootstrap.py`, `main.py` with `trading_shared` envelope/auth/errors and Mongo indexes on `(user_id, name)` and `(user_id, strategy_id, version_number)`.
-- [ ] **Step 5:** Write and run `test_strategies_api.py` (TestClient + real MongoDB throwaway DB) + `test_architecture.py` + Ruff → PASS.
-- [ ] **Step 6:** Commit `feat(strategies): strategy catalog, causal views, and versioning API`.
+- [x] **Step 1:** Copy `services/_template` to `services/strategies`, rename identifiers/ports, register `strategies_service` in `pyproject.toml`, `scripts/dev.ps1`, and `AGENTS.md`, and install editable into `.venv`.
+- [x] **Step 2:** Write failing unit tests `test_causality_and_catalog.py` (verifying `CausalMarketView` cannot read future bars `i+1`, invalid strategy params fail validation, `ema_atr_trend` and `rsi_mean_reversion` emit deterministic `OrderIntent`s including hedging `CLOSE_POSITION(position_ticket)`) and `test_use_cases.py` (multi-tenant isolation, duplicate name `409`, version increment).
+- [x] **Step 3:** Run `pytest services/strategies/tests/unit -v` → FAIL (modules missing).
+- [x] **Step 4:** Implement `domain/`, `application/`, `adapters/`, `bootstrap.py`, `main.py` with `trading_shared` envelope/auth/errors and Mongo indexes on `(user_id, name)` and `(user_id, strategy_id, version_number)`.
+- [x] **Step 5:** Write and run `test_strategies_api.py` (TestClient + real MongoDB throwaway DB) + `test_architecture.py` + Ruff → PASS.
+- [x] **Step 6:** Commit `feat(strategies): strategy catalog, causal views, and versioning API`.
 
 ---
 

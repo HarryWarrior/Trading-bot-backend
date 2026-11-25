@@ -50,7 +50,7 @@ scripts/  .githooks/                # changelog script, pre-push hook
 
 ```bash
 python -m venv .venv && .venv\Scripts\activate          # Windows (source .venv/bin/activate elsewhere)
-pip install -e libs/shared -e "services/_template[dev]" -e "services/auth[dev]" -e "services/journal[dev]" -e "services/analytics[dev]" -e "services/mt5[dev]" -e "services/mt5-bridge[dev]" ruff   # no root requirements.txt
+pip install -e libs/shared -e "services/_template[dev]" -e "services/auth[dev]" -e "services/journal[dev]" -e "services/analytics[dev]" -e "services/mt5[dev]" -e "services/mt5-bridge[dev]" -e "services/strategies[dev]" ruff   # no root requirements.txt
 cp services/auth/.env.example services/auth/.env         # then set JWT_SECRET_KEY (git-ignored)
 cp services/journal/.env.example services/journal/.env   # and services/analytics/.env.example; all .env files (auth, journal, analytics, mt5, mt5-bridge) MUST share the same JWT_SECRET_KEY
 cp services/mt5/.env.example services/mt5/.env           # INGEST_SERVICE_KEY MUST equal the one in services/journal/.env (>= 32 chars)

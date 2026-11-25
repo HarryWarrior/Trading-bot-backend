@@ -1,0 +1,81 @@
+"""In-memory StrategyRepository for fast unit tests."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from strategies_service.domain.models import StrategyVersion, UserStrategy
+from trading_shared.envelope import PageParams
+
+
+class InMemoryStrategyRepository:
+    def __init__(self) -> None:
+        self._strategies: dict[str, UserStrategy] = {}
+        self._versions: dict[str, StrategyVersion] = {}
+
+    async def create_strategy(
+        self, strategy: UserStrategy, initial_version: StrategyVersion
+    ) -> None:
+        self._strategies[strategy.id] = strategy
+        self._versions[initial_version.id] = initial_version
+
+    async def get_strategy(self, user_id: str, strategy_id: str) -> UserStrategy | None:
+        strategy = self._strategies.get(strategy_id)
+        if strategy is None or strategy.user_id != user_id:
+            return None
+        return strategy
+
+    async def find_by_name(self, user_id: str, name: str) -> UserStrategy | None:
+        target = name.strip().lower()
+        return next(
+            (
+                s
+                for s in self._strategies.values()
+                if s.user_id == user_id and s.name.strip().lower() == target
+            ),
+            None,
+        )
+
+    async def list_strategies(
+        self, user_id: str, params: PageParams
+    ) -> tuple[list[UserStrategy], int]:
+        rows = [s for s in self._strategies.values() if s.user_id == user_id]
+        if params.q:
+            needle = params.q.strip().lower()
+            rows = [s for s in rows if needle in s.name.lower() or needle in s.template_key.lower()]
+        reverse = params.sort_dir == "desc"
+        sort_key = params.sort_by or "created_at"
+        if sort_key == "name":
+            rows.sort(key=lambda s: s.name.lower(), reverse=reverse)
+        else:
+            rows.sort(key=lambda s: (s.created_at, s.id), reverse=reverse)
+        total = len(rows)
+        start = (params.page - 1) * params.page_size
+        return rows[start : start + params.page_size], total
+
+    async def add_version(self, user_id: str, version: StrategyVersion) -> None:
+        strategy = self._strategies.get(version.strategy_id)
+        if strategy is None or strategy.user_id != user_id:
+            return
+        self._versions[version.id] = version
+        self._strategies[strategy.id] = replace(
+            strategy,
+            active_version=version.version_number,
+            updated_at=version.created_at,
+        )
+
+    async def list_versions(self, user_id: str, strategy_id: str) -> list[StrategyVersion]:
+        rows = [
+            v
+            for v in self._versions.values()
+            if v.user_id == user_id and v.strategy_id == strategy_id
+        ]
+        return sorted(rows, key=lambda v: v.version_number, reverse=True)
+
+    async def get_version(
+        self, user_id: str, strategy_id: str, version_id: str
+    ) -> StrategyVersion | None:
+        version = self._versions.get(version_id)
+        if version is None or version.user_id != user_id or version.strategy_id != strategy_id:
+            return None
+        return version
