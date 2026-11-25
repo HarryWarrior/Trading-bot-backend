@@ -115,12 +115,12 @@
   - `BacktestRun(id, user_id, strategy_id, strategy_version_id, template_key, params, symbol, timeframe, initial_balance, spread_points, commission_per_lot, slippage_points, status, progress_pct, ambiguous_bars_count, reconciliation_ok, metrics, equity_curve, trades)`
   - `POST /api/v1/backtester/runs`, `GET /api/v1/backtester/runs`, `GET /api/v1/backtester/runs/{run_id}`, `GET /api/v1/backtester/runs/{run_id}/trades`, `POST /api/v1/backtester/candles/import`, `GET /api/v1/backtester/candles/symbols`.
 
-- [ ] **Step 1:** Copy `services/_template` to `services/backtester`, register in `pyproject.toml`, `scripts/dev.ps1`, `AGENTS.md`, and install editable into `.venv`.
-- [ ] **Step 2:** Write failing unit tests: `test_simulator_causality.py` (T-1 signal fills at T open; bullish & bearish SL+TP collisions always fill SL first and increment `ambiguous_bars_count`; spread + commission deducted accurately), `test_risk_metrics.py` (Sharpe, Sortino, Calmar, CAGR, Ulcer Index, VaR/CVaR, max DD), `test_reconcile.py` (`Decimal` reconciliation passes and detects synthetic mismatch), `test_use_cases.py` (lease lock + tenant isolation + CSV OHLCV validation).
-- [ ] **Step 3:** Run `pytest services/backtester/tests/unit -v` → FAIL.
-- [ ] **Step 4:** Implement domain (`simulator.py`, `metrics.py`, `reconcile.py`), application use cases, Mongo adapters (`runs`, `candles`), HTTP gateways (`BridgeCandlesSource`, `StrategiesHttpGateway`), and FastAPI router with `BackgroundTasks` execution + synchronous test hook.
-- [ ] **Step 5:** Write & run `test_backtester_api.py` (TestClient + Mongo) + `test_architecture.py` + Ruff → PASS.
-- [ ] **Step 6:** Commit `feat(backtester): causal advance() simulator, risk metrics, and async runs API`.
+- [x] **Step 1:** Copy `services/_template` to `services/backtester`, register in `pyproject.toml`, `scripts/dev.ps1`, `AGENTS.md`, and install editable into `.venv`.
+- [x] **Step 2:** Write failing unit tests: `test_simulator_causality.py` (T-1 signal fills at T open; bullish & bearish SL+TP collisions always fill SL first and increment `ambiguous_bars_count`; spread + commission deducted accurately), `test_risk_metrics.py` (Sharpe, Sortino, Calmar, CAGR, Ulcer Index, VaR/CVaR, max DD), `test_reconcile.py` (`Decimal` reconciliation passes and detects synthetic mismatch), `test_use_cases.py` (lease lock + tenant isolation + CSV OHLCV validation).
+- [x] **Step 3:** Run `pytest services/backtester/tests/unit -v` → FAIL.
+- [x] **Step 4:** Implement domain (`simulator.py`, `metrics.py`, `reconcile.py`), application use cases, Mongo adapters (`runs`, `candles`), HTTP gateways (`BridgeCandlesSource`, `StrategiesHttpGateway`), and FastAPI router with `BackgroundTasks` execution + synchronous test hook.
+- [x] **Step 5:** Write & run `test_backtester_api.py` (TestClient + Mongo) + `test_architecture.py` + Ruff → PASS.
+- [x] **Step 6:** Commit `feat(backtester): causal advance() simulator, risk metrics, and async runs API`.
 
 ---
 

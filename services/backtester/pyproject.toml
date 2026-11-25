@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "backtester-service"
+version = "0.1.0"
+description = "Causal event-driven backtester, risk metrics engine, and OHLCV candle store."
+requires-python = ">=3.11"
+# trading-shared is installed editable from libs/shared (see AGENTS.md).
+dependencies = [
+    "trading-shared",
+    "fastapi==0.104.1",
+    "uvicorn==0.24.0",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==7.4.3", "pytest-asyncio==0.21.1", "httpx==0.25.2"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/backtester_service"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+addopts = "--import-mode=importlib"

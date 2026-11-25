@@ -1,0 +1,52 @@
+from datetime import datetime
+from typing import Protocol
+
+from backtester_service.domain.models import BacktestRun, Bar
+
+
+class BacktestRepository(Protocol):
+    async def create_run(self, run: BacktestRun) -> None: ...
+
+    async def get_run(self, user_id: str, run_id: str) -> BacktestRun | None: ...
+
+    async def list_runs(self, user_id: str) -> list[BacktestRun]: ...
+
+    async def acquire_lease(
+        self,
+        user_id: str,
+        run_id: str,
+        owner: str,
+        now: datetime,
+        lease_seconds: int = 120,
+    ) -> BacktestRun | None: ...
+
+    async def update_progress(
+        self, user_id: str, run_id: str, owner: str, progress_pct: int, now: datetime
+    ) -> None: ...
+
+    async def save_result(self, user_id: str, run: BacktestRun) -> None: ...
+
+    async def mark_failed(
+        self, user_id: str, run_id: str, error_message: str, now: datetime
+    ) -> BacktestRun | None: ...
+
+
+class CandleRepository(Protocol):
+    async def upsert_candles(
+        self, user_id: str, symbol: str, timeframe: str, bars: list[Bar]
+    ) -> int: ...
+
+    async def list_candles(
+        self,
+        user_id: str,
+        symbol: str,
+        timeframe: str,
+        *,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        limit: int = 50000,
+    ) -> list[Bar]: ...
+
+    async def list_symbols(
+        self, user_id: str
+    ) -> list[tuple[str, str, int, datetime | None, datetime | None]]: ...

@@ -17,7 +17,9 @@ $services = @(
     @{ Name = "analytics"; Dir = "analytics"; Port = 8003; Module = "analytics_service.main:app" },
     @{ Name = "mt5"; Dir = "mt5"; Port = 8004; Module = "mt5_service.main:app" },
     @{ Name = "mt5-bridge"; Dir = "mt5-bridge"; Port = 8005; Module = "mt5_bridge_service.main:app" },
-    @{ Name = "strategies"; Dir = "strategies"; Port = 8006; Module = "strategies_service.main:app" }
+    @{ Name = "strategies"; Dir = "strategies"; Port = 8006; Module = "strategies_service.main:app" },
+    @{ Name = "backtester"; Dir = "backtester"; Port = 8007; Module = "backtester_service.main:app" },
+    @{ Name = "execution"; Dir = "execution"; Port = 8008; Module = "execution_service.main:app" }
 )
 if ($Only.Count -gt 0) { $services = @($services | Where-Object { $Only -contains $_.Name }) }
 if ($services.Count -eq 0) { Write-Error "No matching services."; exit 1 }

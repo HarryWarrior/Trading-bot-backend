@@ -1,0 +1,163 @@
+"""HTTP routes for the backtester service."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TypeVar
+
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+
+from backtester_service.adapters.inbound.http.dependencies import get_container
+from backtester_service.adapters.inbound.http.schemas import (
+    BacktestRunDetailOut,
+    BacktestRunSummaryOut,
+    CandleSymbolOut,
+    CreateBacktestRunIn,
+    ImportCandlesIn,
+    ImportCandlesOut,
+    RunEnvelope,
+    SimulatedTradeOut,
+)
+from backtester_service.bootstrap import Container
+from backtester_service.domain.errors import DomainError
+from trading_shared.auth import CurrentUser, current_user_dependency
+from trading_shared.envelope import Page, PageParams, SuccessResponse, build_pagination, ok
+from trading_shared.errors import ErrorBody, ErrorResponse
+from trading_shared.http import page_params
+
+T = TypeVar("T")
+
+router = APIRouter(prefix="/api/v1/backtester", tags=["backtester"])
+
+
+def _current_user(request: Request) -> CurrentUser:
+    secret = request.app.state.container.settings.jwt_secret_key.get_secret_value()
+    return current_user_dependency(lambda: secret)(request.headers.get("authorization"))
+
+
+def _paginate(items: Sequence[T], params: PageParams) -> tuple[list[T], int]:
+    start = (params.page - 1) * params.page_size
+    return list(items[start : start + params.page_size]), len(items)
+
+
+def register_backtester_error_mapping(app: FastAPI) -> None:
+    @app.exception_handler(DomainError)
+    async def _domain_error(_: Request, exc: DomainError) -> JSONResponse:
+        body = ErrorResponse(error=ErrorBody(code=exc.code, message=str(exc)))
+        return JSONResponse(status_code=exc.http_status, content=body.model_dump(mode="json"))
+
+
+@router.post("/candles/import", status_code=201)
+async def import_candles(
+    body: ImportCandlesIn,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[ImportCandlesOut]:
+    count = await container.import_candles_csv.execute(
+        user.id,
+        symbol=body.symbol,
+        timeframe=body.timeframe,
+        csv_content=body.csv_content,
+    )
+    return ok(
+        ImportCandlesOut(
+            symbol=body.symbol.strip().upper(),
+            timeframe=body.timeframe.strip().upper(),
+            candles_imported=count,
+        ),
+        container.settings.version,
+        "Candles imported",
+    )
+
+
+@router.get("/candles/symbols")
+async def list_candle_symbols(
+    params: PageParams = Depends(page_params),
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[Page[CandleSymbolOut]]:
+    rows = await container.list_candle_symbols.execute(user.id)
+    paged, total = _paginate(rows, params)
+    page = Page[CandleSymbolOut](
+        items=[
+            CandleSymbolOut(symbol=sym, timeframe=tf, count=cnt, first_time=first, last_time=last)
+            for sym, tf, cnt, first, last in paged
+        ],
+        pagination=build_pagination(params.page, params.page_size, total),
+    )
+    return ok(page, container.settings.version)
+
+
+@router.post("/runs", status_code=202)
+async def create_backtest_run(
+    body: CreateBacktestRunIn,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[RunEnvelope]:
+    run = await container.run_backtest.execute(
+        user_id=user.id,
+        strategy_id=body.strategy_id,
+        version_id=body.strategy_version_id,
+        symbol=body.symbol,
+        timeframe=body.timeframe,
+        initial_balance=body.initial_balance,
+        spread_points=body.spread_points,
+        commission_per_lot=body.commission_per_lot,
+        slippage_points=body.slippage_points,
+        start_date=body.start_date,
+        end_date=body.end_date,
+    )
+    if body.run_sync:
+        run = await container.execute_job.execute(user.id, run.id)
+        response.status_code = 201
+    else:
+        background_tasks.add_task(container.execute_job.execute, user.id, run.id)
+    return ok(
+        RunEnvelope(run=BacktestRunDetailOut.from_domain(run)),
+        container.settings.version,
+        "Backtest queued" if not body.run_sync else "Backtest completed",
+    )
+
+
+@router.get("/runs")
+async def list_runs(
+    params: PageParams = Depends(page_params),
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[Page[BacktestRunSummaryOut]]:
+    runs = await container.list_runs.execute(user.id)
+    paged, total = _paginate(runs, params)
+    page = Page[BacktestRunSummaryOut](
+        items=[BacktestRunSummaryOut.from_domain(r) for r in paged],
+        pagination=build_pagination(params.page, params.page_size, total),
+    )
+    return ok(page, container.settings.version)
+
+
+@router.get("/runs/{run_id}")
+async def get_run(
+    run_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[RunEnvelope]:
+    run = await container.get_run.execute(user.id, run_id)
+    return ok(RunEnvelope(run=BacktestRunDetailOut.from_domain(run)), container.settings.version)
+
+
+@router.get("/runs/{run_id}/trades")
+async def list_run_trades(
+    run_id: str,
+    params: PageParams = Depends(page_params),
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[Page[SimulatedTradeOut]]:
+    trades = await container.list_run_trades.execute(user.id, run_id)
+    paged, total = _paginate(trades, params)
+    page = Page[SimulatedTradeOut](
+        items=[SimulatedTradeOut.from_domain(t) for t in paged],
+        pagination=build_pagination(params.page, params.page_size, total),
+    )
+    return ok(page, container.settings.version)

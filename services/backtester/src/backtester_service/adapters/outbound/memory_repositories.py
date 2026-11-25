@@ -1,0 +1,131 @@
+"""In-memory test doubles for backtester unit & isolated HTTP tests."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timedelta
+
+from backtester_service.domain.models import BacktestRun, Bar, RunStatus
+
+
+class InMemoryBacktestRepository:
+    def __init__(self) -> None:
+        self.runs: dict[str, BacktestRun] = {}
+
+    async def create_run(self, run: BacktestRun) -> None:
+        self.runs[run.id] = run
+
+    async def get_run(self, user_id: str, run_id: str) -> BacktestRun | None:
+        run = self.runs.get(run_id)
+        return run if run is not None and run.user_id == user_id else None
+
+    async def list_runs(self, user_id: str) -> list[BacktestRun]:
+        mine = [r for r in self.runs.values() if r.user_id == user_id]
+        mine.sort(key=lambda r: (r.created_at, r.id), reverse=True)
+        return mine
+
+    async def acquire_lease(
+        self,
+        user_id: str,
+        run_id: str,
+        owner: str,
+        now: datetime,
+        lease_seconds: int = 120,
+    ) -> BacktestRun | None:
+        run = await self.get_run(user_id, run_id)
+        if run is None:
+            return None
+        lease_active = (
+            run.status == RunStatus.RUNNING
+            and run.lease_expires_at is not None
+            and run.lease_expires_at > now
+        )
+        if run.status in (RunStatus.COMPLETED, RunStatus.FAILED) or lease_active:
+            return None
+        updated = replace(
+            run,
+            status=RunStatus.RUNNING,
+            progress_pct=max(run.progress_pct, 10),
+            lease_owner=owner,
+            lease_expires_at=now + timedelta(seconds=lease_seconds),
+            started_at=run.started_at or now,
+            updated_at=now,
+        )
+        self.runs[run.id] = updated
+        return updated
+
+    async def update_progress(
+        self, user_id: str, run_id: str, owner: str, progress_pct: int, now: datetime
+    ) -> None:
+        run = await self.get_run(user_id, run_id)
+        if run is not None and run.lease_owner == owner:
+            self.runs[run.id] = replace(run, progress_pct=progress_pct, updated_at=now)
+
+    async def save_result(self, user_id: str, run: BacktestRun) -> None:
+        if run.user_id == user_id:
+            self.runs[run.id] = run
+
+    async def mark_failed(
+        self, user_id: str, run_id: str, error_message: str, now: datetime
+    ) -> BacktestRun | None:
+        run = await self.get_run(user_id, run_id)
+        if run is None:
+            return None
+        failed = replace(
+            run,
+            status=RunStatus.FAILED,
+            error_message=error_message,
+            lease_owner=None,
+            lease_expires_at=None,
+            updated_at=now,
+        )
+        self.runs[run.id] = failed
+        return failed
+
+
+class InMemoryCandleRepository:
+    def __init__(self) -> None:
+        self.bars: dict[tuple[str, str, str, datetime], Bar] = {}
+
+    async def upsert_candles(
+        self, user_id: str, symbol: str, timeframe: str, bars: list[Bar]
+    ) -> int:
+        sym = symbol.upper()
+        tf = timeframe.upper()
+        for bar in bars:
+            self.bars[(user_id, sym, tf, bar.time)] = bar
+        return len(bars)
+
+    async def list_candles(
+        self,
+        user_id: str,
+        symbol: str,
+        timeframe: str,
+        *,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        limit: int = 50000,
+    ) -> list[Bar]:
+        sym = symbol.upper()
+        tf = timeframe.upper()
+        items = [
+            b for (uid, s, t, _), b in self.bars.items() if uid == user_id and s == sym and t == tf
+        ]
+        if start is not None:
+            items = [b for b in items if b.time >= start]
+        if end is not None:
+            items = [b for b in items if b.time <= end]
+        items.sort(key=lambda b: b.time)
+        return items[:limit]
+
+    async def list_symbols(
+        self, user_id: str
+    ) -> list[tuple[str, str, int, datetime | None, datetime | None]]:
+        grouped: dict[tuple[str, str], list[datetime]] = {}
+        for uid, sym, tf, ts in self.bars:
+            if uid == user_id:
+                grouped.setdefault((sym, tf), []).append(ts)
+        rows = []
+        for (sym, tf), times in sorted(grouped.items()):
+            rows.append((sym, tf, len(times), min(times), max(times)))
+        return rows
