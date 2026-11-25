@@ -19,6 +19,22 @@ http:
       rule: PathPrefix(`/api/v1/mt5`)
       service: mt5
       entryPoints: [web]
+    mt5-bridge:
+      rule: PathPrefix(`/api/v1/mt5-bridge`)
+      service: mt5-bridge
+      entryPoints: [web]
+    strategies:
+      rule: PathPrefix(`/api/v1/strategies`)
+      service: strategies
+      entryPoints: [web]
+    backtester:
+      rule: PathPrefix(`/api/v1/backtester`)
+      service: backtester
+      entryPoints: [web]
+    execution:
+      rule: PathPrefix(`/api/v1/execution`)
+      service: execution
+      entryPoints: [web]
 
   services:
     auth:
@@ -37,3 +53,19 @@ http:
       loadBalancer:
         servers:
           - url: http://host.docker.internal:8004
+    mt5-bridge:
+      loadBalancer:
+        servers:
+          - url: http://mt5-bridge:8000
+    strategies:
+      loadBalancer:
+        servers:
+          - url: http://strategies:8000
+    backtester:
+      loadBalancer:
+        servers:
+          - url: http://backtester:8000
+    execution:
+      loadBalancer:
+        servers:
+          - url: http://execution:8000

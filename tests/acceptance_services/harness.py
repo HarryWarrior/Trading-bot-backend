@@ -39,6 +39,24 @@ from analytics_service.settings import AnalyticsSettings  # noqa: E402
 from auth_service.application.use_cases.promote_to_admin import PromoteToAdmin  # noqa: E402
 from auth_service.main import create_app as create_auth_app  # noqa: E402
 from auth_service.settings import AuthSettings  # noqa: E402
+from backtester_service.adapters.outbound.http_gateways import (  # noqa: E402
+    BridgeCandlesSource,
+)
+from backtester_service.adapters.outbound.http_gateways import (  # noqa: E402
+    StrategiesHttpGateway as BacktesterStrategiesGateway,
+)
+from backtester_service.main import create_app as create_backtester_app  # noqa: E402
+from backtester_service.settings import BacktesterSettings  # noqa: E402
+from execution_service.adapters.outbound.http_gateways import (  # noqa: E402
+    BridgeMarketDataFeed,
+    Mt5BridgeBrokerGateway,
+)
+from execution_service.adapters.outbound.http_gateways import (  # noqa: E402
+    StrategiesHttpGateway as ExecutionStrategiesGateway,
+)
+from execution_service.application.use_cases.quote_hub import QuoteHub  # noqa: E402
+from execution_service.main import create_app as create_execution_app  # noqa: E402
+from execution_service.settings import ExecutionSettings  # noqa: E402
 from journal_service.main import create_app as create_journal_app  # noqa: E402
 from journal_service.settings import JournalSettings  # noqa: E402
 from mt5_bridge_service.adapters.outbound.journal_gateway import (  # noqa: E402
@@ -49,6 +67,8 @@ from mt5_bridge_service.settings import BridgeSettings  # noqa: E402
 from mt5_service.adapters.outbound.journal_gateway import JournalHttpGateway  # noqa: E402
 from mt5_service.main import create_app as create_mt5_app  # noqa: E402
 from mt5_service.settings import Mt5Settings  # noqa: E402
+from strategies_service.main import create_app as create_strategies_app  # noqa: E402
+from strategies_service.settings import StrategiesSettings  # noqa: E402
 
 MONGO_URL = "mongodb://localhost:27017"
 SECRET = "acceptance-secret-key-with-enough-length-0123456789"
@@ -61,6 +81,9 @@ JOURNAL = "/api/v1/journal"
 ANALYTICS = "/api/v1/analytics"
 MT5 = "/api/v1/mt5"
 BRIDGE = "/api/v1/mt5-bridge"
+STRATEGIES = "/api/v1/strategies"
+BACKTESTER = "/api/v1/backtester"
+EXECUTION = "/api/v1/execution"
 
 
 class RecordingEmailSender:
@@ -100,6 +123,9 @@ class Stack:
     analytics: httpx.AsyncClient
     mt5: httpx.AsyncClient
     bridge: httpx.AsyncClient
+    strategies: httpx.AsyncClient
+    backtester: httpx.AsyncClient
+    execution: httpx.AsyncClient
     sender: RecordingEmailSender
     terminal: FakeTerminal
     mongo: MongoClient
@@ -168,7 +194,16 @@ def databases():
         pytest.skip("MongoDB is not reachable at localhost:27017")
     suffix = uuid.uuid4().hex
     names = {
-        kind: f"test_acceptance_{kind}_{suffix}" for kind in ("auth", "journal", "mt5", "bridge")
+        kind: f"test_acceptance_{kind}_{suffix}"
+        for kind in (
+            "auth",
+            "journal",
+            "mt5",
+            "bridge",
+            "strategies",
+            "backtester",
+            "execution",
+        )
     }
     try:
         yield names, client
@@ -235,9 +270,66 @@ async def stack(databases) -> AsyncIterator[Stack]:
             "http://journal.test", SERVICE_KEY, transport=journal_transport
         ),
     )
+    bridge_transport = httpx.ASGITransport(app=bridge_app)
+    strategies_app = create_strategies_app(
+        StrategiesSettings(
+            _env_file=None,
+            environment="test",
+            mongodb_url=MONGO_URL,
+            database_name=names["strategies"],
+            jwt_secret_key=SECRET,
+            ingest_service_key=SERVICE_KEY,
+        )
+    )
+    strategies_transport = httpx.ASGITransport(app=strategies_app)
+    backtester_app = create_backtester_app(
+        BacktesterSettings(
+            _env_file=None,
+            environment="test",
+            mongodb_url=MONGO_URL,
+            database_name=names["backtester"],
+            jwt_secret_key=SECRET,
+            ingest_service_key=SERVICE_KEY,
+        ),
+        strategies=BacktesterStrategiesGateway(
+            "http://strategies.test", SERVICE_KEY, transport=strategies_transport
+        ),
+        market_source=BridgeCandlesSource(
+            "http://bridge.test", SERVICE_KEY, transport=bridge_transport
+        ),
+    )
+    quote_hub = QuoteHub()
+    execution_app = create_execution_app(
+        ExecutionSettings(
+            _env_file=None,
+            environment="test",
+            mongodb_url=MONGO_URL,
+            database_name=names["execution"],
+            jwt_secret_key=SECRET,
+            ingest_service_key=SERVICE_KEY,
+        ),
+        strategies=ExecutionStrategiesGateway(
+            "http://strategies.test", SERVICE_KEY, transport=strategies_transport
+        ),
+        feed=BridgeMarketDataFeed(
+            "http://bridge.test", SERVICE_KEY, quote_hub=quote_hub, transport=bridge_transport
+        ),
+        live_broker=Mt5BridgeBrokerGateway(
+            "http://bridge.test", SERVICE_KEY, transport=bridge_transport
+        ),
+        quote_hub=quote_hub,
+    )
 
     async with AsyncExitStack() as exit_stack:
-        for app in (auth_app, journal_app, mt5_app, bridge_app):
+        for app in (
+            auth_app,
+            journal_app,
+            mt5_app,
+            bridge_app,
+            strategies_app,
+            backtester_app,
+            execution_app,
+        ):
             await exit_stack.enter_async_context(app.router.lifespan_context(app))
 
         def client(app, name: str) -> httpx.AsyncClient:
@@ -251,6 +343,9 @@ async def stack(databases) -> AsyncIterator[Stack]:
             "analytics": client(analytics_app, "analytics"),
             "mt5": client(mt5_app, "mt5"),
             "bridge": client(bridge_app, "bridge"),
+            "strategies": client(strategies_app, "strategies"),
+            "backtester": client(backtester_app, "backtester"),
+            "execution": client(execution_app, "execution"),
         }
         for opened in clients.values():
             await exit_stack.enter_async_context(opened)

@@ -1,6 +1,6 @@
 # 003 — Strategy → backtest → paper → live bot (design)
 
-- **Status:** approved
+- **Status:** done
 - **Date:** 2026-11-23 (updated and approved 2026-11-25)
 - **Repos:** backend (this doc) · frontend counterpart: `trading-bot-frontend/specs/003-strategies-ui/design.md`
 - **Services touched:** new `strategies` (8006, `strategies_db`), `backtester` (8007, `backtester_db`), `execution` (8008, `execution_db`); `mt5-bridge` (8005, command channel & market-data intake + DST `ZoneConverter`); `journal` (auto-ingests live fills via existing `002` path)

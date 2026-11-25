@@ -81,7 +81,7 @@ Rules that shape this picture (details in [`.agents/rules/architecture.md`](../.
 
 ## 3. Current state (services)
 
-The legacy monolith `app/` is **retired** (spec 001). Four services plus `libs/shared` run today; each has its own database:
+The legacy monolith `app/` is **retired** (spec 001). Eight microservices plus `libs/shared` run today; each with its own database (or journal HTTP read for analytics):
 
 | Service | Port | Database | Purpose |
 |---|---|---|---|
@@ -89,6 +89,10 @@ The legacy monolith `app/` is **retired** (spec 001). Four services plus `libs/s
 | `journal` | 8002 | `journal_db` | Per-user trades and balance events; report upload and parsing; MT5 ingest |
 | `analytics` | 8003 | none (stateless) | KPIs, equity, drawdown, daily/monthly/symbol/hourly stats from the journal API |
 | `mt5` | 8004 | `mt5_db` | Attaches to the open MT5 terminal (Windows host): link, status, sync, candles |
+| `mt5-bridge` | 8005 | `bridge_db` | EA ingest tokens, heartbeats, deal/market/position ingest, idempotent commands queue |
+| `strategies` | 8006 | `strategies_db` | Curated strategy templates, `CausalMarketView`, versioned user strategies |
+| `backtester` | 8007 | `backtester_db` | Causal `advance()` simulator, risk metrics, Decimal reconciliation, OHLCV store |
+| `execution` | 8008 | `execution_db` | Paper/live coordinator, frozen `Mandate`, clamp guard, SHA-256 ledger, `HALT`, WS quotes |
 
 Details: [services-catalog.md](services-catalog.md). Services verify JWTs locally; only `auth` signs them.
 
@@ -124,5 +128,5 @@ df["streak_group"] = (df["sign"] != df["sign"].shift()).cumsum()
 | `auth`, `journal`, `analytics` services; security debt fixed; `app/` retired | 001 (done) |
 | `mt5` service (terminal adapter, [ADR 0004](adr/0004-mt5-terminal-adapter.md)) | 001 (done) |
 | `mt5-bridge` + MQL5 EA; automatic sync into `journal` | 002 |
-| `strategies`, `backtester`, `execution` (paper → live) | 003 |
+| `strategies`, `backtester`, `execution` (paper → live) | 003 (done, [ADR 0005](adr/0005-spec003-engine-and-ea-commands.md)) |
 | AI-filled journal via MCP/API | 004 |

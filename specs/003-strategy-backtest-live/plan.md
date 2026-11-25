@@ -161,11 +161,11 @@
 **Interfaces:**
 - Consumes: all 8 in-process apps (`auth`, `journal`, `analytics`, `mt5`, `mt5-bridge`, `strategies`, `backtester`, `execution`).
 
-- [ ] **Step 1:** Write failing `test_strategy_backtest_live_flow.py`: register User A & User B → A registers EA token & heartbeat (`demo`, `hedging`) → EA pushes market candles/ticks → A versions `ema_atr_trend` → runs backtest (`reconciliation_ok=True`) → starts paper deployment & steps until promotion gate passes → confirms immutable `Mandate` (`promote-live`) → live step enqueues command in `mt5-bridge` → EA polls `/commands/next`, acks fill, pushes deal → `journal` records trade → `BookMismatch` & `HALT` flatten verified (`position=ticket`) → User B sees 404/empty on every endpoint.
-- [ ] **Step 2:** Wire `strategies`, `backtester`, `execution` into `harness.py` and run `pytest libs/shared/tests services tests -q -rs` → PASS (0 skipped).
-- [ ] **Step 3:** Update `deploy/docker-compose.yml`, `deploy/traefik/dynamic.yml`, `docs/services-catalog.md`, `docs/architecture.md`, `docs/CHANGELOG.md`, `specs/README.md`.
-- [ ] **Step 4:** Run `ruff check . && ruff format --check .`, `python scripts/update_changelog.py --check-only`, and `pytest libs/shared/tests services tests -q -rs` → PASS.
-- [ ] **Step 5:** Commit `test(acceptance): spec 003 end-to-end flow and docs`.
+- [x] **Step 1:** Write failing `test_strategy_backtest_live_flow.py`: register User A & User B → A registers EA token & heartbeat (`demo`, `hedging`) → EA pushes market candles/ticks → A versions `ema_atr_trend` → runs backtest (`reconciliation_ok=True`) → starts paper deployment & steps until promotion gate passes → confirms immutable `Mandate` (`promote-live`) → live step enqueues command in `mt5-bridge` → EA polls `/commands/next`, acks fill, pushes deal → `journal` records trade → `BookMismatch` & `HALT` flatten verified (`position=ticket`) → User B sees 404/empty on every endpoint.
+- [x] **Step 2:** Wire `strategies`, `backtester`, `execution` into `harness.py` and run `pytest libs/shared/tests services tests -q -rs` → PASS (0 skipped).
+- [x] **Step 3:** Update `deploy/docker-compose.yml`, `deploy/traefik/dynamic.yml`, `docs/services-catalog.md`, `docs/architecture.md`, `docs/CHANGELOG.md`, `specs/README.md`.
+- [x] **Step 4:** Run `ruff check . && ruff format --check .`, `python scripts/update_changelog.py --check-only`, and `pytest libs/shared/tests services tests -q -rs` → PASS.
+- [x] **Step 5:** Commit `test(acceptance): spec 003 end-to-end flow and docs`.
 
 ## Rulings
 
