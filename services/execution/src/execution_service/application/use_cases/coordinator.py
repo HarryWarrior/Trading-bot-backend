@@ -1,0 +1,756 @@
+"""Execution coordinator use cases: create, paper step, promote live, reconcile, HALT."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import datetime
+from decimal import Decimal
+
+from execution_service.application.ports.execution_ports import (
+    BrokerGateway,
+    Clock,
+    ExecutionStore,
+    IdGenerator,
+    MarketDataFeed,
+    StrategyGateway,
+)
+from execution_service.domain.circuit_breaker import assess_data_quality
+from execution_service.domain.deployment import Deployment, DeploymentMode, DeploymentStatus
+from execution_service.domain.errors import (
+    AccountModeMismatch,
+    BrokerAmbiguousTimeout,
+    BrokerUnavailable,
+    DeploymentConflict,
+    DeploymentNotFound,
+    DomainError,
+    KillSwitchActive,
+    StaleMarketData,
+)
+from execution_service.domain.kill_switch import KillSwitchState
+from execution_service.domain.ledger import SessionRecord, verify_ledger_chain
+from execution_service.domain.mandate import Mandate, build_consent_token_sha256
+from execution_service.domain.models import PendingCommandRef
+from execution_service.domain.reconcile import (
+    BookMismatch,
+    ExpectedPositionView,
+    reconcile_positions,
+)
+from execution_service.domain.risk_guard import (
+    ClampEvent,
+    MarketConstraint,
+    OrderRequest,
+    evaluate_order_guard,
+)
+
+
+@dataclass(frozen=True)
+class StepResult:
+    deployment: Deployment
+    executed_orders: int
+    clamps: list[ClampEvent]
+    mismatches: list[BookMismatch]
+
+
+class CreateDeployment:
+    def __init__(
+        self,
+        store: ExecutionStore,
+        strategies: StrategyGateway,
+        clock: Clock,
+        ids: IdGenerator,
+    ) -> None:
+        self._store = store
+        self._strategies = strategies
+        self._clock = clock
+        self._ids = ids
+
+    async def execute(
+        self,
+        *,
+        user_id: str,
+        name: str,
+        strategy_id: str,
+        strategy_version_id: str | None,
+        symbol: str,
+        timeframe: str,
+        account_ref: str,
+        min_paper_trades: int = 10,
+    ) -> Deployment:
+        resolved = await self._strategies.resolve_version(user_id, strategy_id, strategy_version_id)
+        now = self._clock.now()
+        dep = Deployment.create(
+            id=self._ids.new_id(),
+            user_id=user_id,
+            name=name,
+            strategy_id=resolved.get("strategy_id", strategy_id),
+            strategy_version_id=resolved["id"],
+            template_key=resolved["template_key"],
+            symbol=symbol,
+            timeframe=timeframe,
+            account_ref=account_ref,
+            now=now,
+            min_paper_trades=min_paper_trades,
+        )
+        await self._store.create_deployment(dep)
+        await self._store.append_event(
+            record_id=self._ids.new_id(),
+            user_id=user_id,
+            deployment_id=dep.id,
+            event_type="DEPLOYMENT_CREATED",
+            payload={
+                "symbol": dep.symbol,
+                "timeframe": dep.timeframe,
+                "account_ref": dep.account_ref,
+            },
+            created_at=now,
+        )
+        return dep
+
+
+class StartPaper:
+    def __init__(self, store: ExecutionStore, clock: Clock, ids: IdGenerator) -> None:
+        self._store = store
+        self._clock = clock
+        self._ids = ids
+
+    async def execute(self, user_id: str, deployment_id: str) -> Deployment:
+        dep = await self._store.get_deployment(user_id, deployment_id)
+        if dep is None:
+            raise DeploymentNotFound(f"Deployment {deployment_id} not found")
+        now = self._clock.now()
+        updated = dep.start_paper(now)
+        await self._store.save_deployment(updated)
+        await self._store.append_event(
+            record_id=self._ids.new_id(),
+            user_id=user_id,
+            deployment_id=dep.id,
+            event_type="PAPER_STARTED",
+            payload={"symbol": dep.symbol},
+            created_at=now,
+        )
+        return updated
+
+
+class PauseDeployment:
+    def __init__(
+        self,
+        store: ExecutionStore,
+        live_broker: BrokerGateway | None,
+        clock: Clock,
+        ids: IdGenerator,
+    ) -> None:
+        self._store = store
+        self._live_broker = live_broker
+        self._clock = clock
+        self._ids = ids
+
+    async def execute(self, user_id: str, deployment_id: str) -> Deployment:
+        dep = await self._store.get_deployment(user_id, deployment_id)
+        if dep is None:
+            raise DeploymentNotFound(f"Deployment {deployment_id} not found")
+        now = self._clock.now()
+        updated = dep.pause(now)
+        await self._store.save_deployment(updated)
+        if dep.mode == DeploymentMode.LIVE and self._live_broker is not None:
+            await self._live_broker.arm_account(user_id, dep.account_ref, False)
+        await self._store.append_event(
+            record_id=self._ids.new_id(),
+            user_id=user_id,
+            deployment_id=dep.id,
+            event_type="DEPLOYMENT_PAUSED",
+            payload={"mode": dep.mode.value},
+            created_at=now,
+        )
+        return updated
+
+
+class PromoteToLive:
+    def __init__(
+        self,
+        store: ExecutionStore,
+        broker: BrokerGateway,
+        clock: Clock,
+        ids: IdGenerator,
+    ) -> None:
+        self._store = store
+        self._broker = broker
+        self._clock = clock
+        self._ids = ids
+
+    async def execute(
+        self,
+        *,
+        user_id: str,
+        deployment_id: str,
+        expected_trade_mode: str,
+        max_daily_loss_usd: Decimal,
+        max_position_lots: Decimal,
+        max_open_positions: int,
+        allowed_symbols: list[str],
+        expires_at: datetime,
+        consent_phrase: str,
+    ) -> Deployment:
+        dep = await self._store.get_deployment(user_id, deployment_id)
+        if dep is None:
+            raise DeploymentNotFound(f"Deployment {deployment_id} not found")
+
+        ks = await self._store.get_kill_switch(user_id)
+        if ks is not None and ks.active:
+            raise KillSwitchActive()
+
+        now = self._clock.now()
+        # Check promotion gate first so paper shortfall fails before creating mandate.
+        dep.promote_live("probe", now)
+
+        account = await self._broker.get_account(user_id, dep.account_ref)
+        if account is None:
+            raise AccountModeMismatch(
+                f"MT5 account {dep.account_ref} has no active heartbeat in mt5-bridge"
+            )
+        if account.trade_mode != expected_trade_mode:
+            raise AccountModeMismatch(
+                f"Account {dep.account_ref} is trade_mode={account.trade_mode!r}, expected {expected_trade_mode!r}"
+            )
+
+        mandate = Mandate(
+            id=self._ids.new_id(),
+            user_id=user_id,
+            deployment_id=dep.id,
+            account_ref=dep.account_ref,
+            expected_trade_mode=expected_trade_mode,
+            max_daily_loss_usd=max_daily_loss_usd,
+            max_position_lots=max_position_lots,
+            max_open_positions=max_open_positions,
+            allowed_symbols=tuple(s.strip().upper() for s in allowed_symbols if s.strip()),
+            expires_at=expires_at,
+            consent_token_sha256=build_consent_token_sha256(consent_phrase),
+            issued_at=now,
+        )
+        promoted = replace(dep.promote_live(mandate.id, now), open_positions=())
+        await self._store.save_mandate(mandate)
+        await self._store.save_deployment(promoted)
+        await self._broker.arm_account(user_id, dep.account_ref, True)
+        await self._store.append_event(
+            record_id=self._ids.new_id(),
+            user_id=user_id,
+            deployment_id=dep.id,
+            event_type="LIVE_PROMOTED",
+            payload={
+                "mandate_id": mandate.id,
+                "expected_trade_mode": expected_trade_mode,
+                "consent_sha256": mandate.consent_token_sha256,
+            },
+            created_at=now,
+        )
+        return promoted
+
+
+class StepDeployment:
+    def __init__(
+        self,
+        store: ExecutionStore,
+        strategies: StrategyGateway,
+        feed: MarketDataFeed,
+        broker: BrokerGateway,
+        clock: Clock,
+        ids: IdGenerator,
+        *,
+        max_stale_seconds: int = 300,
+    ) -> None:
+        self._store = store
+        self._strategies = strategies
+        self._feed = feed
+        self._broker = broker
+        self._clock = clock
+        self._ids = ids
+        self._max_stale_seconds = max_stale_seconds
+
+    async def execute(self, user_id: str, deployment_id: str) -> StepResult:
+        dep = await self._store.get_deployment(user_id, deployment_id)
+        if dep is None:
+            raise DeploymentNotFound(f"Deployment {deployment_id} not found")
+        ks = await self._store.get_kill_switch(user_id)
+        if ks is not None and ks.active:
+            raise KillSwitchActive()
+        if dep.status not in (DeploymentStatus.PAPER_RUNNING, DeploymentStatus.LIVE_RUNNING):
+            raise DeploymentConflict(f"Deployment is in status {dep.status.value}; cannot step")
+
+        now = self._clock.now()
+        if dep.circuit_breaker.is_open(now):
+            raise BrokerUnavailable("Circuit breaker open after repeated broker errors")
+
+        context = await self._feed.load_context(user_id, dep.account_ref, dep.symbol, dep.timeframe)
+        latest_ts = (
+            context.quote.tick_time
+            if context.quote is not None
+            else (context.bars[-1].time if context.bars else None)
+        )
+        dq = assess_data_quality(latest_ts, now, max_stale_seconds=self._max_stale_seconds)
+        if dq.is_stale or not context.bars:
+            await self._store.append_event(
+                record_id=self._ids.new_id(),
+                user_id=user_id,
+                deployment_id=dep.id,
+                event_type="STALE_DATA",
+                payload={"reason": dq.reason},
+                created_at=now,
+            )
+            raise StaleMarketData(dq.reason)
+
+        intents = await self._strategies.evaluate(
+            user_id,
+            dep.strategy_id,
+            dep.strategy_version_id,
+            dep.symbol,
+            context.bars,
+            list(dep.open_positions),
+        )
+
+        clamps_all: list[ClampEvent] = []
+        executed = 0
+        positions = list(dep.open_positions)
+        pending_cmds = list(dep.pending_commands)
+        paper_trades_count = dep.paper_trades_count
+        daily_date = now.date().isoformat()
+        daily_loss = (
+            dep.daily_realized_loss_usd if dep.daily_loss_date == daily_date else Decimal("0.00")
+        )
+
+        constraint = (
+            MarketConstraint(
+                volume_min=context.quote.volume_min,
+                volume_step=context.quote.volume_step,
+                volume_max=context.quote.volume_max,
+            )
+            if context.quote is not None
+            else MarketConstraint(Decimal("0.01"), Decimal("0.01"), Decimal("100.00"))
+        )
+
+        if dep.mode == DeploymentMode.LIVE:
+            mandate = (
+                await self._store.get_mandate(user_id, dep.active_mandate_id)
+                if dep.active_mandate_id
+                else None
+            )
+            account = await self._broker.get_account(user_id, dep.account_ref)
+            actual_mode = account.trade_mode if account is not None else None
+        else:
+            mandate = None
+            actual_mode = None
+
+        for intent in intents:
+            command_id = f"{dep.id}:{now.strftime('%Y%m%dT%H%M%SZ')}:{intent.intent_id}"
+            try:
+                if dep.mode == DeploymentMode.LIVE:
+                    qty, clamps = evaluate_order_guard(
+                        order=OrderRequest(
+                            symbol=intent.symbol,
+                            side=intent.side,
+                            volume_lots=intent.volume_lots,
+                            reduce_only=intent.reduce_only,
+                        ),
+                        mandate=mandate,
+                        constraint=constraint,
+                        now=now,
+                        daily_realized_loss_usd=daily_loss,
+                        open_positions_count=len(positions),
+                        actual_trade_mode=actual_mode,
+                        market_open=True,
+                        data_quality_stale=dq.is_stale,
+                        kill_switch_active=False,
+                    )
+                    for cl in clamps:
+                        clamps_all.append(cl)
+                        await self._store.append_event(
+                            record_id=self._ids.new_id(),
+                            user_id=user_id,
+                            deployment_id=dep.id,
+                            event_type="CLAMP_EVENT",
+                            payload={
+                                "field": cl.field,
+                                "requested": cl.requested,
+                                "clamped": cl.clamped,
+                                "reason": cl.reason,
+                            },
+                            created_at=now,
+                        )
+                else:
+                    qty = intent.volume_lots
+
+                if intent.action == "CLOSE_POSITION" and intent.position_ticket is not None:
+                    res = await self._broker.close_position(
+                        user_id=user_id,
+                        account_ref=dep.account_ref,
+                        command_id=command_id,
+                        deployment_id=dep.id,
+                        position_ticket=intent.position_ticket,
+                        symbol=intent.symbol,
+                        volume_lots=qty,
+                    )
+                    positions = [
+                        p for p in positions if p.position_ticket != intent.position_ticket
+                    ]
+                    if dep.mode == DeploymentMode.PAPER:
+                        paper_trades_count += 1
+                    executed += 1
+                    await self._store.append_event(
+                        record_id=self._ids.new_id(),
+                        user_id=user_id,
+                        deployment_id=dep.id,
+                        event_type="POSITION_CLOSED",
+                        payload={
+                            "mode": dep.mode.value,
+                            "command_id": command_id,
+                            "position_ticket": intent.position_ticket,
+                            "fill_price": str(res.fill_price) if res.fill_price else None,
+                        },
+                        created_at=now,
+                    )
+                elif intent.action == "OPEN_MARKET":
+                    res = await self._broker.place_market_order(
+                        user_id=user_id,
+                        account_ref=dep.account_ref,
+                        command_id=command_id,
+                        deployment_id=dep.id,
+                        symbol=intent.symbol,
+                        side=intent.side,
+                        volume_lots=qty,
+                        sl=intent.sl,
+                        tp=intent.tp,
+                    )
+                    if res.position_ticket is not None:
+                        positions.append(
+                            ExpectedPositionView(
+                                position_ticket=res.position_ticket,
+                                symbol=intent.symbol,
+                                side=intent.side,
+                                volume_lots=qty,
+                                entry_price=res.fill_price or context.bars[-1].close,
+                                sl=intent.sl,
+                                tp=intent.tp,
+                            )
+                        )
+                        if dep.mode == DeploymentMode.PAPER:
+                            paper_trades_count += 1
+                        executed += 1
+                        await self._store.append_event(
+                            record_id=self._ids.new_id(),
+                            user_id=user_id,
+                            deployment_id=dep.id,
+                            event_type="ORDER_FILLED",
+                            payload={
+                                "mode": dep.mode.value,
+                                "command_id": command_id,
+                                "position_ticket": res.position_ticket,
+                                "side": intent.side,
+                                "volume_lots": str(qty),
+                            },
+                            created_at=now,
+                        )
+                    else:
+                        pending_cmds.append(
+                            PendingCommandRef(
+                                command_id=command_id,
+                                broker_command_id=res.broker_command_id,
+                                symbol=intent.symbol,
+                                side=intent.side,
+                                volume_lots=qty,
+                                sl=intent.sl,
+                                tp=intent.tp,
+                            )
+                        )
+                        executed += 1
+                        await self._store.append_event(
+                            record_id=self._ids.new_id(),
+                            user_id=user_id,
+                            deployment_id=dep.id,
+                            event_type="ORDER_QUEUED",
+                            payload={
+                                "mode": dep.mode.value,
+                                "command_id": command_id,
+                                "broker_command_id": res.broker_command_id,
+                                "side": intent.side,
+                                "volume_lots": str(qty),
+                            },
+                            created_at=now,
+                        )
+            except BrokerAmbiguousTimeout as exc:
+                reconciling = replace(
+                    dep.mark_reconciling(str(exc), now, mismatch=False),
+                    circuit_breaker=dep.circuit_breaker.record_failure(now),
+                    open_positions=tuple(positions),
+                )
+                await self._store.save_deployment(reconciling)
+                await self._store.append_event(
+                    record_id=self._ids.new_id(),
+                    user_id=user_id,
+                    deployment_id=dep.id,
+                    event_type="AMBIGUOUS_TIMEOUT",
+                    payload={"command_id": command_id, "error": str(exc)},
+                    created_at=now,
+                )
+                return StepResult(
+                    deployment=reconciling,
+                    executed_orders=executed,
+                    clamps=clamps_all,
+                    mismatches=[],
+                )
+            except DomainError as exc:
+                await self._store.append_event(
+                    record_id=self._ids.new_id(),
+                    user_id=user_id,
+                    deployment_id=dep.id,
+                    event_type="ORDER_GUARD_REJECTED",
+                    payload={"command_id": command_id, "code": exc.code, "reason": str(exc)},
+                    created_at=now,
+                )
+                raise
+
+        updated = replace(
+            dep,
+            open_positions=tuple(positions),
+            pending_commands=tuple(pending_cmds),
+            paper_trades_count=paper_trades_count,
+            daily_realized_loss_usd=daily_loss,
+            daily_loss_date=daily_date,
+            last_bar_time=context.bars[-1].time,
+            circuit_breaker=dep.circuit_breaker.record_success(),
+            updated_at=now,
+        )
+        await self._store.save_deployment(updated)
+        return StepResult(
+            deployment=updated, executed_orders=executed, clamps=clamps_all, mismatches=[]
+        )
+
+
+class ReconcileDeployment:
+    def __init__(
+        self,
+        store: ExecutionStore,
+        broker: BrokerGateway,
+        clock: Clock,
+        ids: IdGenerator,
+    ) -> None:
+        self._store = store
+        self._broker = broker
+        self._clock = clock
+        self._ids = ids
+
+    async def execute(
+        self, user_id: str, deployment_id: str
+    ) -> tuple[Deployment, list[BookMismatch]]:
+        dep = await self._store.get_deployment(user_id, deployment_id)
+        if dep is None:
+            raise DeploymentNotFound(f"Deployment {deployment_id} not found")
+        now = self._clock.now()
+        positions = list(dep.open_positions)
+        remaining_pending: list[PendingCommandRef] = []
+        get_cmd = getattr(self._broker, "get_command", None)
+        for pc in dep.pending_commands:
+            if get_cmd is None:
+                remaining_pending.append(pc)
+                continue
+            cmd_res = await get_cmd(user_id, pc.broker_command_id)
+            if cmd_res is None or cmd_res.status in ("PENDING", "LEASED"):
+                remaining_pending.append(pc)
+                continue
+            if cmd_res.status == "ACKED_DONE" and cmd_res.position_ticket is not None:
+                positions.append(
+                    ExpectedPositionView(
+                        position_ticket=cmd_res.position_ticket,
+                        symbol=pc.symbol,
+                        side=pc.side,
+                        volume_lots=pc.volume_lots,
+                        entry_price=cmd_res.fill_price or Decimal("0"),
+                        sl=pc.sl,
+                        tp=pc.tp,
+                    )
+                )
+                await self._store.append_event(
+                    record_id=self._ids.new_id(),
+                    user_id=user_id,
+                    deployment_id=dep.id,
+                    event_type="ORDER_FILLED",
+                    payload={
+                        "mode": dep.mode.value,
+                        "command_id": pc.command_id,
+                        "position_ticket": cmd_res.position_ticket,
+                    },
+                    created_at=now,
+                )
+            elif cmd_res.status == "AMBIGUOUS_TIMEOUT":
+                reconciling = replace(
+                    dep.mark_reconciling(cmd_res.message or "Ambiguous EA ack", now),
+                    open_positions=tuple(positions),
+                    pending_commands=tuple(remaining_pending),
+                )
+                await self._store.save_deployment(reconciling)
+                await self._store.append_event(
+                    record_id=self._ids.new_id(),
+                    user_id=user_id,
+                    deployment_id=dep.id,
+                    event_type="AMBIGUOUS_TIMEOUT",
+                    payload={"command_id": pc.command_id, "message": cmd_res.message},
+                    created_at=now,
+                )
+                return reconciling, []
+            else:
+                await self._store.append_event(
+                    record_id=self._ids.new_id(),
+                    user_id=user_id,
+                    deployment_id=dep.id,
+                    event_type="ORDER_REJECTED",
+                    payload={"command_id": pc.command_id, "status": cmd_res.status},
+                    created_at=now,
+                )
+
+        actual = await self._broker.list_open_positions(user_id, dep.account_ref)
+        mismatches = reconcile_positions(positions, actual)
+        if mismatches:
+            halted = replace(
+                dep.halt("BookMismatch detected during reconciliation", now),
+                open_positions=tuple(positions),
+                pending_commands=tuple(remaining_pending),
+                has_unresolved_mismatch=True,
+            )
+            await self._store.save_deployment(halted)
+            await self._broker.arm_account(user_id, dep.account_ref, False)
+            await self._store.append_event(
+                record_id=self._ids.new_id(),
+                user_id=user_id,
+                deployment_id=dep.id,
+                event_type="BOOK_MISMATCH",
+                payload={
+                    "mismatches": [
+                        {
+                            "symbol": m.symbol,
+                            "position_ticket": m.position_ticket,
+                            "reason": m.reason,
+                        }
+                        for m in mismatches
+                    ]
+                },
+                created_at=now,
+            )
+            return halted, mismatches
+
+        cleared = replace(
+            dep,
+            status=(
+                DeploymentStatus.PAUSED
+                if dep.status == DeploymentStatus.RECONCILING
+                else dep.status
+            ),
+            open_positions=tuple(positions),
+            pending_commands=tuple(remaining_pending),
+            has_unresolved_mismatch=False,
+            last_error=None,
+            updated_at=now,
+        )
+        await self._store.save_deployment(cleared)
+        await self._store.append_event(
+            record_id=self._ids.new_id(),
+            user_id=user_id,
+            deployment_id=dep.id,
+            event_type="RECONCILE_OK",
+            payload={"open_positions": len(actual)},
+            created_at=now,
+        )
+        return cleared, []
+
+
+class TriggerKillSwitch:
+    def __init__(
+        self,
+        store: ExecutionStore,
+        live_broker: BrokerGateway,
+        clock: Clock,
+        ids: IdGenerator,
+    ) -> None:
+        self._store = store
+        self._live_broker = live_broker
+        self._clock = clock
+        self._ids = ids
+
+    async def halt(self, user_id: str, reason: str) -> tuple[KillSwitchState, int]:
+        now = self._clock.now()
+        existing = await self._store.get_kill_switch(user_id) or KillSwitchState.idle(user_id, now)
+        halted_ks = existing.activate(reason, now)
+        await self._store.save_kill_switch(halted_ks)
+
+        deployments = await self._store.list_deployments(user_id)
+        halted_count = 0
+        for dep in deployments:
+            if dep.status != DeploymentStatus.HALTED:
+                halted = dep.halt(halted_ks.reason, now)
+                await self._store.save_deployment(halted)
+                halted_count += 1
+            if dep.mode == DeploymentMode.LIVE:
+                for pos in dep.open_positions:
+                    try:
+                        await self._live_broker.close_position(
+                            user_id=user_id,
+                            account_ref=dep.account_ref,
+                            command_id=f"halt-{dep.id}-{pos.position_ticket}-{self._ids.new_id()[:8]}",
+                            deployment_id=dep.id,
+                            position_ticket=pos.position_ticket,
+                            symbol=pos.symbol,
+                            volume_lots=pos.volume_lots,
+                        )
+                    except DomainError:
+                        pass
+                await self._live_broker.arm_account(user_id, dep.account_ref, False)
+            await self._store.append_event(
+                record_id=self._ids.new_id(),
+                user_id=user_id,
+                deployment_id=dep.id,
+                event_type="KILL_SWITCH_HALT",
+                payload={"reason": halted_ks.reason},
+                created_at=now,
+            )
+        return halted_ks, halted_count
+
+    async def resume(self, user_id: str) -> KillSwitchState:
+        now = self._clock.now()
+        existing = await self._store.get_kill_switch(user_id) or KillSwitchState.idle(user_id, now)
+        resumed = existing.resume(now)
+        await self._store.save_kill_switch(resumed)
+        return resumed
+
+    async def get(self, user_id: str) -> KillSwitchState:
+        existing = await self._store.get_kill_switch(user_id)
+        return (
+            existing if existing is not None else KillSwitchState.idle(user_id, self._clock.now())
+        )
+
+
+class ListDeployments:
+    def __init__(self, store: ExecutionStore) -> None:
+        self._store = store
+
+    async def execute(self, user_id: str) -> list[Deployment]:
+        return await self._store.list_deployments(user_id)
+
+
+class GetDeployment:
+    def __init__(self, store: ExecutionStore) -> None:
+        self._store = store
+
+    async def execute(self, user_id: str, deployment_id: str) -> Deployment:
+        dep = await self._store.get_deployment(user_id, deployment_id)
+        if dep is None:
+            raise DeploymentNotFound(f"Deployment {deployment_id} not found")
+        return dep
+
+
+class ListDeploymentEvents:
+    def __init__(self, store: ExecutionStore) -> None:
+        self._store = store
+
+    async def execute(self, user_id: str, deployment_id: str) -> tuple[list[SessionRecord], bool]:
+        dep = await self._store.get_deployment(user_id, deployment_id)
+        if dep is None:
+            raise DeploymentNotFound(f"Deployment {deployment_id} not found")
+        records = await self._store.list_events(user_id, deployment_id)
+        chain_valid = verify_ledger_chain(records) if records else True
+        return records, chain_valid

@@ -143,12 +143,12 @@
   - `BrokerCapabilities` (`hedging_mode`, `close_by_ticket_required`, `market`, `limit`, `stop`, `bracket`, `oco`, `trailing`).
   - `POST/GET /api/v1/execution/deployments`, `GET /deployments/{id}`, `POST /deployments/{id}/start-paper`, `POST /deployments/{id}/pause`, `POST /deployments/{id}/promote-live`, `POST /deployments/{id}/step`, `POST /deployments/{id}/reconcile`, `GET /deployments/{id}/events`, `GET /capabilities/{broker}`, `GET/POST /kill-switch`, `POST /kill-switch/halt`, `POST /kill-switch/resume`, `WS /api/v1/execution/ws/quotes`.
 
-- [ ] **Step 1:** Copy `services/_template` to `services/execution`, register in `pyproject.toml`, `scripts/dev.ps1`, `AGENTS.md`, and install editable into `.venv`.
-- [ ] **Step 2:** Write failing unit tests: `test_mandate_and_risk_guard.py` (frozen `Mandate`, expired mandate rejected, 3-step lot clamp emitting `ClampEvent`, `reduce_only` close allowed even when daily loss reached, `ClosedMarketOrderMutationError`, `data_quality.is_stale` fail-closed), `test_kill_switch_and_ledger.py` (`HALT` blocks entries & queues `FLATTEN_ALL` / `CLOSE_POSITION(position_ticket)`, SHA-256 `SessionRecord` detects tampering), `test_reconcile_and_timeouts.py` (`BookMismatch` halts deployment, `ReadTimeout`/`AMBIGUOUS_TIMEOUT` sets `reconciling` without retry, `paper`/`demo` gate blocks `real` accounts), `test_use_cases.py` (promotion gate enforces `min_paper_trades` & zero unresolved `BookMismatch`).
-- [ ] **Step 3:** Run `pytest services/execution/tests/unit -v` → FAIL.
-- [ ] **Step 4:** Implement domain, ports, use cases (`QuoteHub` delta broadcast + `CircuitBreaker`), Mongo adapters, `PaperBrokerGateway`, `Mt5BridgeBrokerGateway`, HTTP + authenticated WS router.
-- [ ] **Step 5:** Write & run `test_execution_api.py` (TestClient + WebSocket + Mongo) + `test_architecture.py` + Ruff → PASS.
-- [ ] **Step 6:** Commit `feat(execution): paper/live advance coordinator, Mandate, KillSwitch, and WS quotes`.
+- [x] **Step 1:** Copy `services/_template` to `services/execution`, register in `pyproject.toml`, `scripts/dev.ps1`, `AGENTS.md`, and install editable into `.venv`.
+- [x] **Step 2:** Write failing unit tests: `test_mandate_and_risk_guard.py` (frozen `Mandate`, expired mandate rejected, 3-step lot clamp emitting `ClampEvent`, `reduce_only` close allowed even when daily loss reached, `ClosedMarketOrderMutationError`, `data_quality.is_stale` fail-closed), `test_kill_switch_and_ledger.py` (`HALT` blocks entries & queues `FLATTEN_ALL` / `CLOSE_POSITION(position_ticket)`, SHA-256 `SessionRecord` detects tampering), `test_reconcile_and_timeouts.py` (`BookMismatch` halts deployment, `ReadTimeout`/`AMBIGUOUS_TIMEOUT` sets `reconciling` without retry, `paper`/`demo` gate blocks `real` accounts), `test_use_cases.py` (promotion gate enforces `min_paper_trades` & zero unresolved `BookMismatch`).
+- [x] **Step 3:** Run `pytest services/execution/tests/unit -v` → FAIL.
+- [x] **Step 4:** Implement domain, ports, use cases (`QuoteHub` delta broadcast + `CircuitBreaker`), Mongo adapters, `PaperBrokerGateway`, `Mt5BridgeBrokerGateway`, HTTP + authenticated WS router.
+- [x] **Step 5:** Write & run `test_execution_api.py` (TestClient + WebSocket + Mongo) + `test_architecture.py` + Ruff → PASS.
+- [x] **Step 6:** Commit `feat(execution): paper/live advance coordinator, Mandate, KillSwitch, and WS quotes`.
 
 ---
 
