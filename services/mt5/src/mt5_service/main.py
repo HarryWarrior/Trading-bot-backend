@@ -24,7 +24,7 @@ def create_app(
     clock: Clock | None = None,
 ) -> FastAPI:
     settings = settings or Mt5Settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, service_name=settings.service_name)
     container = build_container(settings, terminal, journal, accounts, clock)
 
     @asynccontextmanager

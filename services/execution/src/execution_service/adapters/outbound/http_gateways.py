@@ -23,6 +23,7 @@ from execution_service.domain.models import (
     StrategyIntent,
 )
 from execution_service.domain.reconcile import BrokerPositionView, ExpectedPositionView
+from trading_shared.http_client import create_async_client, outbound_trace_headers
 
 
 def _parse_iso(raw: str) -> datetime:
@@ -44,9 +45,9 @@ class StrategiesHttpGateway:
         self._transport = transport
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return create_async_client(
             base_url=self._base_url,
-            headers=self._headers,
+            headers=outbound_trace_headers(self._headers),
             timeout=self._timeout,
             transport=self._transport,
         )
@@ -148,9 +149,9 @@ class BridgeMarketDataFeed:
         self._transport = transport
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return create_async_client(
             base_url=self._base_url,
-            headers=self._headers,
+            headers=outbound_trace_headers(self._headers),
             timeout=self._timeout,
             transport=self._transport,
         )
@@ -239,9 +240,9 @@ class Mt5BridgeBrokerGateway:
         self._transport = transport
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return create_async_client(
             base_url=self._base_url,
-            headers=self._headers,
+            headers=outbound_trace_headers(self._headers),
             timeout=self._timeout,
             transport=self._transport,
         )

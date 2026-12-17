@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import jwt
 from fastapi import Depends, Header
 
+from trading_shared.context import set_user_id
 from trading_shared.errors import AppError
 
 ALGORITHM = "HS256"
@@ -53,7 +54,9 @@ def current_user_dependency(get_secret: Callable[[], str]) -> Callable[..., Curr
         scheme, _, token = authorization.partition(" ")
         if scheme.lower() != "bearer" or not token.strip():
             raise _unauthenticated()
-        return decode_access_token(token.strip(), get_secret())
+        user = decode_access_token(token.strip(), get_secret())
+        set_user_id(user.id)
+        return user
 
     return dependency
 

@@ -34,7 +34,7 @@ from trading_shared.envelope import (
     build_pagination,
     ok,
 )
-from trading_shared.errors import AppError, ErrorBody, ErrorResponse
+from trading_shared.errors import AppError, render_error
 from trading_shared.http import page_params
 
 ALLOWED_EXTENSIONS = (".csv", ".xlsx", ".xls")
@@ -59,10 +59,7 @@ def register_journal_error_mapping(app: FastAPI) -> None:
 
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError) -> JSONResponse:
-        body = ErrorResponse(
-            error=ErrorBody(code=exc.code, message=str(exc), details=_error_details(exc))
-        )
-        return JSONResponse(status_code=exc.http_status, content=body.model_dump(mode="json"))
+        return render_error(exc.http_status, exc.code, str(exc), details=_error_details(exc))
 
 
 def _current_user(request: Request) -> CurrentUser:

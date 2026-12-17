@@ -26,7 +26,7 @@ from backtester_service.bootstrap import Container
 from backtester_service.domain.errors import DomainError
 from trading_shared.auth import CurrentUser, current_user_dependency
 from trading_shared.envelope import Page, PageParams, SuccessResponse, build_pagination, ok
-from trading_shared.errors import ErrorBody, ErrorResponse
+from trading_shared.errors import render_error
 from trading_shared.http import page_params
 
 T = TypeVar("T")
@@ -47,8 +47,7 @@ def _paginate(items: Sequence[T], params: PageParams) -> tuple[list[T], int]:
 def register_backtester_error_mapping(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError) -> JSONResponse:
-        body = ErrorResponse(error=ErrorBody(code=exc.code, message=str(exc)))
-        return JSONResponse(status_code=exc.http_status, content=body.model_dump(mode="json"))
+        return render_error(exc.http_status, exc.code, str(exc))
 
 
 @router.post("/candles/import", status_code=201)

@@ -22,6 +22,7 @@ for _p in (
 from auth_service.adapters.outbound.mongo_repositories import MongoUserRepository  # noqa: E402
 from auth_service.application.use_cases.promote_to_admin import PromoteToAdmin, UserNotFound  # noqa: E402
 from auth_service.settings import AuthSettings  # noqa: E402
+from trading_shared.audit import build_audit_recorder  # noqa: E402
 from trading_shared.mongo import create_mongo_client  # noqa: E402
 
 
@@ -32,9 +33,15 @@ async def run(argv: list[str] | None = None) -> int:
     email = args.email.strip().lower()
 
     settings = AuthSettings()
+    audit = build_audit_recorder(
+        settings.audit_url,
+        settings.audit_service_key.get_secret_value() if settings.audit_service_key else None,
+    )
     client = create_mongo_client(settings.mongodb_url)
     try:
-        await PromoteToAdmin(MongoUserRepository(client[settings.database_name])).execute(email)
+        await PromoteToAdmin(
+            MongoUserRepository(client[settings.database_name]), audit=audit
+        ).execute(email)
     except UserNotFound:
         print(f"error: no user with email {email!r}", file=sys.stderr)
         return 1

@@ -6,6 +6,7 @@ The plaintext is hashed and looked up; it is never logged, stored or echoed.
 from fastapi import Header, Request
 
 from mt5_bridge_service.domain.token import IngestToken
+from trading_shared.context import set_user_id
 from trading_shared.errors import AppError
 
 
@@ -16,4 +17,6 @@ async def ingest_token_owner(
     if scheme.lower() != "bearer" or not value.strip():
         raise AppError("UNAUTHENTICATED", "An ingest token is required", 401)
     container = request.app.state.container
-    return await container.authenticate_token.execute(value.strip())
+    token = await container.authenticate_token.execute(value.strip())
+    set_user_id(token.user_id)
+    return token

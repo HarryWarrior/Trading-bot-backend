@@ -41,6 +41,7 @@ from execution_service.domain.risk_guard import (
     OrderRequest,
     evaluate_order_guard,
 )
+from trading_shared.audit import AuditEventDraft, AuditRecorder, NoOpAuditRecorder
 
 
 @dataclass(frozen=True)
@@ -171,11 +172,14 @@ class PromoteToLive:
         broker: BrokerGateway,
         clock: Clock,
         ids: IdGenerator,
+        *,
+        audit: AuditRecorder | None = None,
     ) -> None:
         self._store = store
         self._broker = broker
         self._clock = clock
         self._ids = ids
+        self._audit = audit or NoOpAuditRecorder()
 
     async def execute(
         self,
@@ -194,23 +198,43 @@ class PromoteToLive:
         if dep is None:
             raise DeploymentNotFound(f"Deployment {deployment_id} not found")
 
-        ks = await self._store.get_kill_switch(user_id)
-        if ks is not None and ks.active:
-            raise KillSwitchActive()
-
         now = self._clock.now()
-        # Check promotion gate first so paper shortfall fails before creating mandate.
-        dep.promote_live("probe", now)
+        try:
+            ks = await self._store.get_kill_switch(user_id)
+            if ks is not None and ks.active:
+                raise KillSwitchActive()
 
-        account = await self._broker.get_account(user_id, dep.account_ref)
-        if account is None:
-            raise AccountModeMismatch(
-                f"MT5 account {dep.account_ref} has no active heartbeat in mt5-bridge"
+            # Check promotion gate first so paper shortfall fails before creating mandate.
+            dep.promote_live("probe", now)
+
+            account = await self._broker.get_account(user_id, dep.account_ref)
+            if account is None:
+                raise AccountModeMismatch(
+                    f"MT5 account {dep.account_ref} has no active heartbeat in mt5-bridge"
+                )
+            if account.trade_mode != expected_trade_mode:
+                raise AccountModeMismatch(
+                    f"Account {dep.account_ref} is trade_mode={account.trade_mode!r}, expected {expected_trade_mode!r}"
+                )
+        except DomainError as exc:
+            await self._audit.record(
+                AuditEventDraft(
+                    action="execution.promote_live",
+                    service="execution",
+                    resource_type="deployment",
+                    resource_id=dep.id,
+                    outcome="denied",
+                    actor_role="trader",
+                    user_id=user_id,
+                    metadata={
+                        "strategy_id": dep.strategy_id,
+                        "deployment_id": dep.id,
+                        "paper_trades_count": dep.paper_trades_count,
+                        "reason_code": exc.code,
+                    },
+                )
             )
-        if account.trade_mode != expected_trade_mode:
-            raise AccountModeMismatch(
-                f"Account {dep.account_ref} is trade_mode={account.trade_mode!r}, expected {expected_trade_mode!r}"
-            )
+            raise
 
         mandate = Mandate(
             id=self._ids.new_id(),
@@ -228,6 +252,23 @@ class PromoteToLive:
         )
         promoted = replace(dep.promote_live(mandate.id, now), open_positions=())
         await self._store.save_mandate(mandate)
+        await self._audit.record(
+            AuditEventDraft(
+                action="execution.mandate_created",
+                service="execution",
+                resource_type="mandate",
+                resource_id=mandate.id,
+                outcome="success",
+                actor_role="trader",
+                user_id=user_id,
+                metadata={
+                    "mandate_id": mandate.id,
+                    "deployment_id": dep.id,
+                    "max_daily_loss": str(mandate.max_daily_loss_usd),
+                    "allowed_symbols": list(mandate.allowed_symbols),
+                },
+            )
+        )
         await self._store.save_deployment(promoted)
         await self._broker.arm_account(user_id, dep.account_ref, True)
         await self._store.append_event(
@@ -241,6 +282,23 @@ class PromoteToLive:
                 "consent_sha256": mandate.consent_token_sha256,
             },
             created_at=now,
+        )
+        await self._audit.record(
+            AuditEventDraft(
+                action="execution.promote_live",
+                service="execution",
+                resource_type="deployment",
+                resource_id=dep.id,
+                outcome="success",
+                actor_role="trader",
+                user_id=user_id,
+                metadata={
+                    "strategy_id": dep.strategy_id,
+                    "deployment_id": dep.id,
+                    "paper_trades_count": dep.paper_trades_count,
+                    "mandate_id": mandate.id,
+                },
+            )
         )
         return promoted
 
@@ -666,11 +724,14 @@ class TriggerKillSwitch:
         live_broker: BrokerGateway,
         clock: Clock,
         ids: IdGenerator,
+        *,
+        audit: AuditRecorder | None = None,
     ) -> None:
         self._store = store
         self._live_broker = live_broker
         self._clock = clock
         self._ids = ids
+        self._audit = audit or NoOpAuditRecorder()
 
     async def halt(self, user_id: str, reason: str) -> tuple[KillSwitchState, int]:
         now = self._clock.now()
@@ -708,6 +769,25 @@ class TriggerKillSwitch:
                 payload={"reason": halted_ks.reason},
                 created_at=now,
             )
+        try:
+            await self._audit.record(
+                AuditEventDraft(
+                    action="execution.halt",
+                    service="execution",
+                    resource_type="kill_switch",
+                    resource_id=user_id,
+                    outcome="success",
+                    actor_role="trader",
+                    user_id=user_id,
+                    metadata={
+                        "scope": "global",
+                        "reason": halted_ks.reason,
+                        "halted_count": halted_count,
+                    },
+                )
+            )
+        except Exception:
+            pass
         return halted_ks, halted_count
 
     async def resume(self, user_id: str) -> KillSwitchState:
@@ -715,6 +795,18 @@ class TriggerKillSwitch:
         existing = await self._store.get_kill_switch(user_id) or KillSwitchState.idle(user_id, now)
         resumed = existing.resume(now)
         await self._store.save_kill_switch(resumed)
+        await self._audit.record(
+            AuditEventDraft(
+                action="execution.resume",
+                service="execution",
+                resource_type="kill_switch",
+                resource_id=user_id,
+                outcome="success",
+                actor_role="trader",
+                user_id=user_id,
+                metadata={"deployment_id": None, "reconciled": True},
+            )
+        )
         return resumed
 
     async def get(self, user_id: str) -> KillSwitchState:

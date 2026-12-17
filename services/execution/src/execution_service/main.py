@@ -20,6 +20,7 @@ from execution_service.application.ports.execution_ports import (
 from execution_service.application.use_cases.quote_hub import QuoteHub
 from execution_service.bootstrap import build_container
 from execution_service.settings import ExecutionSettings
+from trading_shared.audit import AuditRecorder
 from trading_shared.errors import register_error_handlers
 from trading_shared.logging import configure_logging
 from trading_shared.request_id import RequestIdMiddleware
@@ -36,9 +37,10 @@ def create_app(
     quote_hub: QuoteHub | None = None,
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
+    audit: AuditRecorder | None = None,
 ) -> FastAPI:
     settings = settings or ExecutionSettings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, service_name=settings.service_name)
     container = build_container(
         settings,
         store=store,
@@ -49,6 +51,7 @@ def create_app(
         quote_hub=quote_hub,
         clock=clock,
         ids=ids,
+        audit=audit,
     )
 
     @asynccontextmanager

@@ -11,7 +11,9 @@ from trading_shared.auth import (
     decode_access_token,
     require_role,
 )
+from trading_shared.context import get_user_id, user_id_var
 from trading_shared.errors import AppError, register_error_handlers
+from trading_shared.request_id import RequestIdMiddleware
 
 SECRET = "test-secret-with-enough-length-for-hs256"
 
@@ -81,6 +83,27 @@ def test_dependency_accepts_bearer_token():
     response = TestClient(_build_app()).get("/me", headers={"Authorization": f"Bearer {_token()}"})
     assert response.status_code == 200
     assert response.json()["email"] == "user@mail.com"
+
+
+def test_dependency_binds_user_id_var():
+    app = FastAPI()
+    app.add_middleware(RequestIdMiddleware)
+    register_error_handlers(app)
+    get_user = current_user_dependency(lambda: SECRET)
+
+    @app.get("/ctx-user")
+    async def ctx_user(_: CurrentUser = Depends(get_user)):
+        return {"ctx_user_id": get_user_id()}
+
+    tok = user_id_var.set(None)
+    try:
+        response = TestClient(app).get(
+            "/ctx-user", headers={"Authorization": f"Bearer {_token(sub='usr-bound-42')}"}
+        )
+        assert response.status_code == 200
+        assert response.json()["ctx_user_id"] == "usr-bound-42"
+    finally:
+        user_id_var.reset(tok)
 
 
 def test_missing_header_returns_401_envelope():

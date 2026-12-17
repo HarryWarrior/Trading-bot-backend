@@ -16,6 +16,7 @@ from backtester_service.domain.errors import (
     UpstreamUnavailable,
 )
 from backtester_service.domain.models import Bar, CausalSignal
+from trading_shared.http_client import create_async_client, outbound_trace_headers
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +40,9 @@ class StrategiesHttpGateway:
         self._transport = transport
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return create_async_client(
             base_url=self._base_url,
-            headers=self._headers,
+            headers=outbound_trace_headers(self._headers),
             timeout=self._timeout,
             transport=self._transport,
         )
@@ -144,9 +145,9 @@ class BridgeCandlesSource:
         if end is not None:
             params["end"] = end.astimezone(UTC).isoformat().replace("+00:00", "Z")
         try:
-            async with httpx.AsyncClient(
+            async with create_async_client(
                 base_url=self._base_url,
-                headers=self._headers,
+                headers=outbound_trace_headers(self._headers),
                 timeout=self._timeout,
                 transport=self._transport,
             ) as client:
@@ -173,9 +174,9 @@ class BridgeCandlesSource:
         self, user_id: str
     ) -> list[tuple[str, str, int, datetime | None, datetime | None]]:
         try:
-            async with httpx.AsyncClient(
+            async with create_async_client(
                 base_url=self._base_url,
-                headers=self._headers,
+                headers=outbound_trace_headers(self._headers),
                 timeout=self._timeout,
                 transport=self._transport,
             ) as client:
@@ -218,9 +219,9 @@ class BridgeCandlesSource:
         account_ref: str | None = None,
     ) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(
+            async with create_async_client(
                 base_url=self._base_url,
-                headers=self._headers,
+                headers=outbound_trace_headers(self._headers),
                 timeout=self._timeout,
                 transport=self._transport,
             ) as client:
@@ -260,9 +261,9 @@ class BridgeCandlesSource:
             "ttl_seconds": 300,
         }
         try:
-            async with httpx.AsyncClient(
+            async with create_async_client(
                 base_url=self._base_url,
-                headers=self._headers,
+                headers=outbound_trace_headers(self._headers),
                 timeout=self._timeout,
                 transport=self._transport,
             ) as client:
@@ -286,9 +287,9 @@ class BridgeCandlesSource:
 
     async def get_candle_sync_status(self, user_id: str, command_id: str) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(
+            async with create_async_client(
                 base_url=self._base_url,
-                headers=self._headers,
+                headers=outbound_trace_headers(self._headers),
                 timeout=self._timeout,
                 transport=self._transport,
             ) as client:

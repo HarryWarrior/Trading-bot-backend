@@ -25,7 +25,7 @@ def create_app(
     ids: IdGenerator | None = None,
 ) -> FastAPI:
     settings = settings or StrategiesSettings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, service_name=settings.service_name)
     container = build_container(settings, repository=repository, clock=clock, ids=ids)
 
     @asynccontextmanager

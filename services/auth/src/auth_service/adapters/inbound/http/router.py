@@ -17,7 +17,7 @@ from auth_service.bootstrap import Container
 from auth_service.domain.errors import AuthError
 from trading_shared.auth import CurrentUser, current_user_dependency, require_role
 from trading_shared.envelope import SuccessResponse, ok
-from trading_shared.errors import ErrorBody, ErrorResponse
+from trading_shared.errors import render_error
 
 # Same body for known and unknown emails: no account enumeration.
 GENERIC_RESEND_MESSAGE = "If the account exists and is unverified, a new code has been sent."
@@ -33,8 +33,7 @@ def register_auth_error_mapping(app: FastAPI) -> None:
 
     @app.exception_handler(AuthError)
     async def _auth_error(_: Request, exc: AuthError) -> JSONResponse:
-        body = ErrorResponse(error=ErrorBody(code=exc.code, message=str(exc)))
-        return JSONResponse(status_code=exc.http_status, content=body.model_dump(mode="json"))
+        return render_error(exc.http_status, exc.code, str(exc))
 
 
 def _current_user(request: Request) -> CurrentUser:
@@ -94,10 +93,14 @@ async def refresh(
 @router.post("/sign-out")
 async def sign_out(
     body: RefreshTokenRequest,
-    _: CurrentUser = Depends(_current_user),
+    current: CurrentUser = Depends(_current_user),
     container: Container = Depends(get_container),
 ) -> SuccessResponse[None]:
-    await container.sign_out.execute(body.refresh_token)
+    await container.sign_out.execute(
+        body.refresh_token,
+        user_id=current.id,
+        actor_role=current.role,  # type: ignore[arg-type]
+    )
     return ok(None, container.settings.version, "Signed out")
 
 

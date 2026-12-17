@@ -38,6 +38,7 @@ from execution_service.application.use_cases.coordinator import (
 from execution_service.application.use_cases.quote_hub import QuoteHub
 from execution_service.domain.deployment import DeploymentMode
 from execution_service.settings import ExecutionSettings
+from trading_shared.audit import AuditRecorder, build_audit_recorder
 from trading_shared.mongo import create_mongo_client
 
 
@@ -93,6 +94,7 @@ def build_container(
     quote_hub: QuoteHub | None = None,
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
+    audit: AuditRecorder | None = None,
 ) -> Container:
     client = None
     if store is None:
@@ -119,6 +121,10 @@ def build_container(
     )
     clock = clock or SystemClock()
     ids = ids or UuidIdGenerator()
+    recorder = audit or build_audit_recorder(
+        settings.audit_url,
+        settings.audit_service_key.get_secret_value() if settings.audit_service_key else None,
+    )
     return Container(
         settings=settings,
         mongo_client=client,
@@ -129,7 +135,7 @@ def build_container(
         create_deployment=CreateDeployment(store, strategies, clock, ids),
         start_paper=StartPaper(store, clock, ids),
         pause_deployment=PauseDeployment(store, live_broker, clock, ids),
-        promote_to_live=PromoteToLive(store, live_broker, clock, ids),
+        promote_to_live=PromoteToLive(store, live_broker, clock, ids, audit=recorder),
         step_paper=StepDeployment(
             store,
             strategies,
@@ -150,7 +156,7 @@ def build_container(
         ),
         reconcile_paper=ReconcileDeployment(store, paper_broker, clock, ids),
         reconcile_live=ReconcileDeployment(store, live_broker, clock, ids),
-        kill_switch=TriggerKillSwitch(store, live_broker, clock, ids),
+        kill_switch=TriggerKillSwitch(store, live_broker, clock, ids, audit=recorder),
         list_deployments=ListDeployments(store),
         get_deployment=GetDeployment(store),
         list_events=ListDeploymentEvents(store),

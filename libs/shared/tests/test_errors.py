@@ -1,11 +1,14 @@
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from trading_shared.errors import AppError, register_error_handlers
+from trading_shared.errors import AppError, register_error_handlers, render_error
+from trading_shared.request_id import RequestIdMiddleware
 
 
-def _build_app() -> FastAPI:
+def _build_app(*, with_request_id: bool = False) -> FastAPI:
     app = FastAPI()
+    if with_request_id:
+        app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
 
     @app.get("/boom")
@@ -16,6 +19,10 @@ def _build_app() -> FastAPI:
     async def typed(q: int):
         return {"q": q}
 
+    @app.get("/manual")
+    async def manual():
+        return render_error(400, "MANUAL_ERR", "manual failure", details={"field": "x"})
+
     return app
 
 
@@ -25,6 +32,23 @@ def test_app_error_rendered_as_envelope():
     assert response.json() == {
         "success": False,
         "error": {"code": "X_CODE", "message": "boom", "details": None},
+        "request_id": None,
+    }
+
+
+def test_error_response_includes_request_id_when_middleware_active():
+    client = TestClient(_build_app(with_request_id=True))
+    response = client.get("/boom", headers={"X-Request-ID": "req-err-42"})
+    assert response.status_code == 409
+    assert response.headers["X-Request-ID"] == "req-err-42"
+    assert response.json()["request_id"] == "req-err-42"
+
+    manual = client.get("/manual", headers={"X-Request-ID": "req-manual-7"})
+    assert manual.status_code == 400
+    assert manual.json() == {
+        "success": False,
+        "error": {"code": "MANUAL_ERR", "message": "manual failure", "details": {"field": "x"}},
+        "request_id": "req-manual-7",
     }
 
 
