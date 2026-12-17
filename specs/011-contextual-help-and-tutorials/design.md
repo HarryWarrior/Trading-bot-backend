@@ -1,6 +1,6 @@
 # 011 — Contextual Help, Glossary & Interactive Tutorials (design)
 
-- **Status:** draft
+- **Status:** done
 - **Date:** 2026-12-17
 - **Repos:** backend (boundary doc) · frontend counterpart: `trading-bot-frontend/specs/011-contextual-help-ui/design.md`
 - **Services touched:** none in v1 (frontend-first static registry); optional future `auth` user-preferences extension
