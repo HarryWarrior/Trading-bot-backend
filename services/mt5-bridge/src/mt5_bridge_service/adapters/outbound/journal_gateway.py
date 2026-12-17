@@ -16,6 +16,7 @@ import httpx
 from mt5_bridge_service.application.ports.journal import IngestDealsResult, SkippedPosition
 from mt5_bridge_service.domain.deal import RawDeal
 from mt5_bridge_service.domain.errors import JournalRejected, JournalUnavailable
+from trading_shared.http_client import create_async_client, outbound_trace_headers
 
 logger = logging.getLogger(__name__)
 
@@ -78,11 +79,13 @@ class JournalHttpGateway:
             "deals": [deal_payload(d) for d in deals],
         }
         try:
-            async with httpx.AsyncClient(
+            async with create_async_client(
                 base_url=self._base_url, transport=self._transport, timeout=self._timeout
             ) as client:
                 response = await client.post(
-                    INGEST_PATH, json=payload, headers={"X-Service-Key": self._service_key}
+                    INGEST_PATH,
+                    json=payload,
+                    headers=outbound_trace_headers({"X-Service-Key": self._service_key}),
                 )
         except httpx.HTTPError as exc:
             logger.warning("Journal request failed: %s", type(exc).__name__)

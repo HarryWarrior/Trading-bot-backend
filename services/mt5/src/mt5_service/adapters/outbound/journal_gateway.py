@@ -14,6 +14,7 @@ import httpx
 from mt5_service.application.ports.journal import IngestResult
 from mt5_service.domain.errors import JournalUnavailable, Unauthenticated
 from mt5_service.domain.trades import BalanceEventOut, TradeOut
+from trading_shared.http_client import create_async_client, outbound_trace_headers
 
 logger = logging.getLogger(__name__)
 
@@ -46,16 +47,18 @@ class JournalHttpGateway:
             "balance_events": [e.to_payload() for e in balance_events],
         }
         try:
-            async with httpx.AsyncClient(
+            async with create_async_client(
                 base_url=self._base_url, transport=self._transport, timeout=self._timeout
             ) as client:
                 response = await client.post(
                     INGEST_PATH,
                     json=payload,
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "X-Service-Key": self._service_key,
-                    },
+                    headers=outbound_trace_headers(
+                        {
+                            "Authorization": f"Bearer {token}",
+                            "X-Service-Key": self._service_key,
+                        }
+                    ),
                 )
         except httpx.HTTPError as exc:
             logger.warning("Journal request failed: %s", type(exc).__name__)

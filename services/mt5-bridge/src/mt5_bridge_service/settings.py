@@ -28,6 +28,8 @@ class BridgeSettings(BaseServiceSettings):
     journal_timeout_seconds: float = Field(default=10.0, gt=0)
     ea_file_path: Path = DEFAULT_EA_FILE
     cors_origins: list[str] = ["http://localhost:3000"]
+    audit_url: str | None = None
+    audit_service_key: SecretStr | None = None
 
     @field_validator("jwt_secret_key")
     @classmethod

@@ -36,6 +36,8 @@ from mt5_fakes import FakeTerminal, FixedClock, terminal_account  # noqa: E402
 from analytics_service.adapters.outbound.journal_client import JournalHttpTradeSource  # noqa: E402
 from analytics_service.main import create_app as create_analytics_app  # noqa: E402
 from analytics_service.settings import AnalyticsSettings  # noqa: E402
+from audit_service.main import create_app as create_audit_app  # noqa: E402
+from audit_service.settings import AuditSettings  # noqa: E402
 from auth_service.application.use_cases.promote_to_admin import PromoteToAdmin  # noqa: E402
 from auth_service.main import create_app as create_auth_app  # noqa: E402
 from auth_service.settings import AuthSettings  # noqa: E402
@@ -69,6 +71,7 @@ from mt5_service.main import create_app as create_mt5_app  # noqa: E402
 from mt5_service.settings import Mt5Settings  # noqa: E402
 from strategies_service.main import create_app as create_strategies_app  # noqa: E402
 from strategies_service.settings import StrategiesSettings  # noqa: E402
+from trading_shared.audit import HttpAuditRecorder  # noqa: E402
 
 MONGO_URL = "mongodb://localhost:27017"
 SECRET = "acceptance-secret-key-with-enough-length-0123456789"
@@ -84,6 +87,7 @@ BRIDGE = "/api/v1/mt5-bridge"
 STRATEGIES = "/api/v1/strategies"
 BACKTESTER = "/api/v1/backtester"
 EXECUTION = "/api/v1/execution"
+AUDIT = "/api/v1/audit"
 
 
 class RecordingEmailSender:
@@ -126,6 +130,7 @@ class Stack:
     strategies: httpx.AsyncClient
     backtester: httpx.AsyncClient
     execution: httpx.AsyncClient
+    audit: httpx.AsyncClient
     sender: RecordingEmailSender
     terminal: FakeTerminal
     mongo: MongoClient
@@ -203,6 +208,7 @@ def databases():
             "strategies",
             "backtester",
             "execution",
+            "audit",
         )
     }
     try:
@@ -219,6 +225,19 @@ async def stack(databases) -> AsyncIterator[Stack]:
     sender = RecordingEmailSender()
     terminal = FakeTerminal(terminal_account())
 
+    audit_app = create_audit_app(
+        AuditSettings(
+            _env_file=None,
+            environment="test",
+            mongodb_url=MONGO_URL,
+            database_name=names["audit"],
+            jwt_secret_key=SECRET,
+            audit_service_key=SERVICE_KEY,
+        )
+    )
+    audit_transport = httpx.ASGITransport(app=audit_app)
+    audit_recorder = HttpAuditRecorder("http://audit.test", SERVICE_KEY, transport=audit_transport)
+
     auth_app = create_auth_app(
         AuthSettings(
             _env_file=None,
@@ -228,6 +247,7 @@ async def stack(databases) -> AsyncIterator[Stack]:
             jwt_secret_key=SECRET,
         ),
         email_sender=sender,
+        audit=audit_recorder,
     )
     journal_app = create_journal_app(
         JournalSettings(
@@ -269,6 +289,7 @@ async def stack(databases) -> AsyncIterator[Stack]:
         journal=BridgeJournalGateway(
             "http://journal.test", SERVICE_KEY, transport=journal_transport
         ),
+        audit=audit_recorder,
     )
     bridge_transport = httpx.ASGITransport(app=bridge_app)
     strategies_app = create_strategies_app(
@@ -318,10 +339,12 @@ async def stack(databases) -> AsyncIterator[Stack]:
             "http://bridge.test", SERVICE_KEY, transport=bridge_transport
         ),
         quote_hub=quote_hub,
+        audit=audit_recorder,
     )
 
     async with AsyncExitStack() as exit_stack:
         for app in (
+            audit_app,
             auth_app,
             journal_app,
             mt5_app,
@@ -346,6 +369,7 @@ async def stack(databases) -> AsyncIterator[Stack]:
             "strategies": client(strategies_app, "strategies"),
             "backtester": client(backtester_app, "backtester"),
             "execution": client(execution_app, "execution"),
+            "audit": client(audit_app, "audit"),
         }
         for opened in clients.values():
             await exit_stack.enter_async_context(opened)

@@ -43,6 +43,7 @@ from mt5_bridge_service.application.use_cases.list_tokens import ListIngestToken
 from mt5_bridge_service.application.use_cases.record_heartbeat import RecordHeartbeat
 from mt5_bridge_service.application.use_cases.revoke_token import RevokeIngestToken
 from mt5_bridge_service.settings import BridgeSettings
+from trading_shared.audit import AuditRecorder, build_audit_recorder
 from trading_shared.mongo import create_mongo_client
 
 
@@ -96,6 +97,7 @@ def build_container(
     markets: MarketRepository | None = None,
     commands: CommandRepository | None = None,
     ids: IdGenerator | None = None,
+    audit: AuditRecorder | None = None,
 ) -> Container:
     client = None
     if tokens is None or accounts is None or markets is None or commands is None:
@@ -112,6 +114,10 @@ def build_container(
     )
     clock = clock or SystemClock()
     ids = ids or UuidIdGenerator()
+    recorder = audit or build_audit_recorder(
+        settings.audit_url,
+        settings.audit_service_key.get_secret_value() if settings.audit_service_key else None,
+    )
     return Container(
         settings=settings,
         mongo_client=client,
@@ -119,8 +125,8 @@ def build_container(
         accounts=accounts,
         markets=markets,
         commands=commands,
-        issue_token=IssueIngestToken(tokens, clock, ids),
-        revoke_token=RevokeIngestToken(tokens, clock),
+        issue_token=IssueIngestToken(tokens, clock, ids, audit=recorder),
+        revoke_token=RevokeIngestToken(tokens, clock, audit=recorder),
         list_tokens=ListIngestTokens(tokens),
         authenticate_token=AuthenticateIngestToken(tokens, clock),
         record_heartbeat=RecordHeartbeat(accounts, clock, commands),

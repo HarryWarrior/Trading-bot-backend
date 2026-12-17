@@ -21,6 +21,8 @@ class AuthSettings(BaseServiceSettings):
     smtp_from_email: str | None = None
     frontend_url: str = "http://localhost:3000"
     cors_origins: list[str] = ["http://localhost:3000"]
+    audit_url: str | None = None
+    audit_service_key: SecretStr | None = None
 
     @field_validator("jwt_secret_key")
     @classmethod

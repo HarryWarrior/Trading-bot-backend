@@ -14,6 +14,7 @@ from analytics_service.application.ports.trade_source import (
     SourceUnavailable,
 )
 from analytics_service.domain.dataset import BalanceRecord, Dataset, TradeRecord
+from trading_shared.http_client import create_async_client, outbound_trace_headers
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +71,13 @@ class JournalHttpTradeSource:
     async def fetch(self, token: str, account_ref: str | None) -> Dataset:
         params = {"account_ref": account_ref} if account_ref is not None else None
         try:
-            async with httpx.AsyncClient(
+            async with create_async_client(
                 base_url=self._base_url, transport=self._transport, timeout=self._timeout
             ) as client:
                 response = await client.get(
-                    DATASET_PATH, params=params, headers={"Authorization": f"Bearer {token}"}
+                    DATASET_PATH,
+                    params=params,
+                    headers=outbound_trace_headers({"Authorization": f"Bearer {token}"}),
                 )
         except httpx.HTTPError as exc:
             logger.warning("Journal request failed: %s", type(exc).__name__)

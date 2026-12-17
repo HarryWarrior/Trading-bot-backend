@@ -14,6 +14,7 @@ from mt5_bridge_service.application.ports.markets import MarketRepository
 from mt5_bridge_service.application.ports.tokens import TokenRepository
 from mt5_bridge_service.bootstrap import build_container
 from mt5_bridge_service.settings import BridgeSettings
+from trading_shared.audit import AuditRecorder
 from trading_shared.errors import register_error_handlers
 from trading_shared.logging import configure_logging
 from trading_shared.request_id import RequestIdMiddleware
@@ -28,9 +29,10 @@ def create_app(
     markets: MarketRepository | None = None,
     commands: CommandRepository | None = None,
     ids: IdGenerator | None = None,
+    audit: AuditRecorder | None = None,
 ) -> FastAPI:
     settings = settings or BridgeSettings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, service_name=settings.service_name)
     container = build_container(
         settings,
         journal=journal,
@@ -40,6 +42,7 @@ def create_app(
         markets=markets,
         commands=commands,
         ids=ids,
+        audit=audit,
     )
 
     @asynccontextmanager

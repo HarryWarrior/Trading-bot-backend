@@ -17,7 +17,7 @@ def create_app(
     settings: AnalyticsSettings | None = None, trade_source: TradeSource | None = None
 ) -> FastAPI:
     settings = settings or AnalyticsSettings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, service_name=settings.service_name)
 
     app = FastAPI(title=f"{settings.service_name} service", version=settings.version)
     app.state.container = build_container(settings, trade_source)

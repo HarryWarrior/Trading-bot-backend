@@ -120,8 +120,9 @@ class MongoSessionRepository:
     async def revoke(self, token_hash: str) -> None:
         await self._col.delete_one({"token_hash": token_hash})
 
-    async def revoke_all(self, user_id: str) -> None:
-        await self._col.delete_many({"user_id": user_id})
+    async def revoke_all(self, user_id: str) -> int:
+        result = await self._col.delete_many({"user_id": user_id})
+        return int(result.deleted_count)
 
     async def delete_expired(self, now: datetime) -> int:
         result = await self._col.delete_many({"expires_at": {"$lte": now}})
@@ -153,5 +154,6 @@ class MongoPasswordResetRepository:
         )
         return None if doc is None else doc["user_id"]
 
-    async def revoke_all(self, user_id: str) -> None:
-        await self._col.delete_many({"user_id": user_id})
+    async def revoke_all(self, user_id: str) -> int:
+        result = await self._col.delete_many({"user_id": user_id})
+        return int(result.deleted_count)

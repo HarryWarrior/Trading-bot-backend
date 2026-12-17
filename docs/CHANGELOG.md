@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added (Spec 009)
+- **ADR 0006 (`docs/adr/0006-observability-and-audit-service.md`):** adopted Level 1 structured JSON `stdout` logging, recursive secret redaction, end-to-end `X-Request-ID` correlation, and a standalone append-only `audit` microservice (`audit_db`, port `8010`), with Level 2 hooks reserved for OpenTelemetry/Sentry/Loki.
+- `libs/shared` (`trading_shared`): `context.py` (`ContextVar` correlation), `redaction.py` (recursive dict/list key redaction and `Bearer`/MongoDB URI/`X-Service-Key` string scrubbing), `logging.py` (`JsonFormatter` on `stdout` + `uvicorn` integration), `request_id.py` (`^[A-Za-z0-9._-]{1,64}$` validation, context binding/reset, structured `trading_shared.access` log), `auth.py` (`user_id_var` binding), `errors.py` (`ErrorResponse.request_id` + `render_error`), `http_client.py` (`outbound_trace_headers` + `create_async_client`), and `audit.py` (`AuditEventDraft`, `AuditRecorder`, `NoOpAuditRecorder`, resilient `HttpAuditRecorder` with `1.5s` timeout and structured JSON `ERROR` fallback).
+- `services/audit` (port `8010`, `audit_db.audit_events`): append-only audit trail with `POST /api/v1/audit/events` (`X-Service-Key` fail-closed), `GET /api/v1/audit/events` (JWT-scoped), `GET /api/v1/audit/events/{event_id}` (`404` on missing or cross-tenant), `GET /api/v1/audit/admin/events` (`admin` role), MongoDB indexes + `AUDIT_RETENTION_DAYS` (default `365`) TTL, and zero `PUT`/`PATCH`/`DELETE` routes.
+- Wired `service_name` JSON logging, `render_error` (`request_id`), outbound `X-Request-ID` propagation, `ingest_token_owner` `user_id` binding, and `AuditRecorder` emission (`auth.*`, `mt5_bridge.*`, `execution.*` with non-blocking `execution.halt`) across all 8 existing services, plus cross-service acceptance tests in `tests/acceptance_services/test_observability_and_audit.py`.
+
 ### Removed
 - **BREAKING:** legacy monolith `app/` (port 8000, `trading_bot_db`), its tests (`tests/test_analytics.py`, `tests/test_mt5.py`, `tests/acceptance/`) and the root `requirements.txt`. Install per package: `pip install -e libs/shared -e "services/<name>[dev]"`. The cross-service `tests/acceptance_services/` suite covers every legacy behavior and known bug.
 - `scripts/update_changelog.py` no longer reads `app/main.py`: the root `VERSION` file (3.0.0, the version being prepared) is the single source. `--check-only` passes when the CHANGELOG has a `[VERSION]` section or a non-empty `[Unreleased]`; `--bump` releases `[Unreleased]` and writes `VERSION`.

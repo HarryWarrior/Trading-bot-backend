@@ -22,6 +22,8 @@ class ExecutionSettings(BaseServiceSettings):
     http_timeout_seconds: float = Field(default=10.0, gt=0)
     max_quote_stale_seconds: int = Field(default=300, gt=0)
     cors_origins: list[str] = ["http://localhost:3000"]
+    audit_url: str | None = None
+    audit_service_key: SecretStr | None = None
 
     @field_validator("jwt_secret_key")
     @classmethod

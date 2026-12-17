@@ -35,6 +35,10 @@ http:
       rule: PathPrefix(`/api/v1/execution`)
       service: execution
       entryPoints: [web]
+    audit:
+      rule: PathPrefix(`/api/v1/audit`) && Method(`GET`)
+      service: audit
+      entryPoints: [web]
 
   services:
     auth:
@@ -69,3 +73,7 @@ http:
       loadBalancer:
         servers:
           - url: http://execution:8000
+    audit:
+      loadBalancer:
+        servers:
+          - url: http://audit:8000

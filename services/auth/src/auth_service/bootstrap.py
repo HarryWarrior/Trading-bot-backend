@@ -29,6 +29,7 @@ from auth_service.application.use_cases.sign_out import SignOut
 from auth_service.application.use_cases.sign_up import SignUp
 from auth_service.application.use_cases.verify_email import VerifyEmail
 from auth_service.settings import AuthSettings
+from trading_shared.audit import AuditRecorder, build_audit_recorder
 from trading_shared.mongo import create_mongo_client
 
 logger = logging.getLogger("auth_service.email")
@@ -76,7 +77,11 @@ def _default_email_sender(settings: AuthSettings) -> EmailSender:
     return LogEmailSender(logger, settings.frontend_url)
 
 
-def build_container(settings: AuthSettings, email_sender: EmailSender | None = None) -> Container:
+def build_container(
+    settings: AuthSettings,
+    email_sender: EmailSender | None = None,
+    audit: AuditRecorder | None = None,
+) -> Container:
     client = create_mongo_client(settings.mongodb_url)
     db = client[settings.database_name]
     users = MongoUserRepository(db)
@@ -84,13 +89,16 @@ def build_container(settings: AuthSettings, email_sender: EmailSender | None = N
     sessions = MongoSessionRepository(db)
     resets = MongoPasswordResetRepository(db)
     hasher = BcryptPasswordHasher()
-    issuer = JwtAccessTokenIssuer(
-        settings.jwt_secret_key.get_secret_value(), settings.access_token_minutes
-    )
+    jwt_secret = settings.jwt_secret_key.get_secret_value()
+    issuer = JwtAccessTokenIssuer(jwt_secret, settings.access_token_minutes)
     secrets = SecretsGenerator()
     clock = SystemClock()
     refresh_ttl = timedelta(days=settings.refresh_token_days)
     sender = email_sender or _default_email_sender(settings)
+    recorder = audit or build_audit_recorder(
+        settings.audit_url,
+        settings.audit_service_key.get_secret_value() if settings.audit_service_key else None,
+    )
     return Container(
         settings=settings,
         mongo_client=client,
@@ -98,11 +106,23 @@ def build_container(settings: AuthSettings, email_sender: EmailSender | None = N
         sign_up=SignUp(users, verifications, hasher, secrets, sender, clock),
         verify_email=VerifyEmail(users, verifications, clock),
         resend_verification=ResendVerification(users, verifications, secrets, sender, clock),
-        sign_in=SignIn(users, sessions, hasher, issuer, secrets, clock, refresh_ttl),
-        refresh_session=RefreshSession(users, sessions, issuer, secrets, clock, refresh_ttl),
-        sign_out=SignOut(sessions),
+        sign_in=SignIn(
+            users,
+            sessions,
+            hasher,
+            issuer,
+            secrets,
+            clock,
+            refresh_ttl,
+            audit=recorder,
+            email_hmac_key=jwt_secret,
+        ),
+        refresh_session=RefreshSession(
+            users, sessions, issuer, secrets, clock, refresh_ttl, audit=recorder
+        ),
+        sign_out=SignOut(sessions, audit=recorder),
         forgot_password=ForgotPassword(users, resets, secrets, sender, clock),
-        reset_password=ResetPassword(users, resets, sessions, hasher, clock),
+        reset_password=ResetPassword(users, resets, sessions, hasher, clock, audit=recorder),
         get_me=GetMe(users),
         cleanup_expired_sessions=CleanupExpiredSessions(sessions, clock),
     )

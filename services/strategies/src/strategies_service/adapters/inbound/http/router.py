@@ -33,7 +33,7 @@ from strategies_service.bootstrap import Container
 from strategies_service.domain.errors import DomainError
 from trading_shared.auth import CurrentUser
 from trading_shared.envelope import Page, PageParams, SuccessResponse, build_pagination, ok
-from trading_shared.errors import AppError, ErrorBody, ErrorResponse
+from trading_shared.errors import AppError, render_error
 from trading_shared.http import page_params
 
 router = APIRouter(prefix="/api/v1/strategies", tags=["strategies"])
@@ -49,8 +49,7 @@ def _require_service_key(request: Request) -> None:
 def register_strategies_error_mapping(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError) -> JSONResponse:
-        body = ErrorResponse(error=ErrorBody(code=exc.code, message=str(exc)))
-        return JSONResponse(status_code=exc.http_status, content=body.model_dump(mode="json"))
+        return render_error(exc.http_status, exc.code, str(exc))
 
 
 @router.get("/catalog", response_model=SuccessResponse[CatalogOut])

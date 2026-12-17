@@ -22,7 +22,7 @@ from analytics_service.application.ports.trade_source import (
 from analytics_service.bootstrap import Container
 from trading_shared.auth import CurrentUser, current_user_dependency
 from trading_shared.envelope import SuccessResponse, ok
-from trading_shared.errors import ErrorBody, ErrorResponse
+from trading_shared.errors import render_error
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
 
@@ -45,17 +45,11 @@ def _verified_token(request: Request, _user: CurrentUser = Depends(_current_user
 def register_analytics_error_mapping(app: FastAPI) -> None:
     @app.exception_handler(SourceUnavailable)
     async def _unavailable(_: Request, __: SourceUnavailable) -> JSONResponse:
-        body = ErrorResponse(
-            error=ErrorBody(code="JOURNAL_UNAVAILABLE", message="Journal service is unavailable")
-        )
-        return JSONResponse(status_code=503, content=body.model_dump(mode="json"))
+        return render_error(503, "JOURNAL_UNAVAILABLE", "Journal service is unavailable")
 
     @app.exception_handler(SourceUnauthenticated)
     async def _unauthenticated(_: Request, __: SourceUnauthenticated) -> JSONResponse:
-        body = ErrorResponse(
-            error=ErrorBody(code="UNAUTHENTICATED", message="Authentication required")
-        )
-        return JSONResponse(status_code=401, content=body.model_dump(mode="json"))
+        return render_error(401, "UNAUTHENTICATED", "Authentication required")
 
 
 @router.get("/summary")

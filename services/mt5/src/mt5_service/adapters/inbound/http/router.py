@@ -19,7 +19,7 @@ from mt5_service.bootstrap import Container
 from mt5_service.domain.errors import DomainError
 from trading_shared.auth import CurrentUser, current_user_dependency, require_role
 from trading_shared.envelope import SuccessResponse, ok
-from trading_shared.errors import AppError, ErrorBody, ErrorResponse
+from trading_shared.errors import AppError, render_error
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +56,7 @@ def register_mt5_error_mapping(app: FastAPI) -> None:
         refs = {k: v for k, v in vars(exc).items() if k in ("expected", "actual", "account_ref")}
         if refs:
             logger.info("%s %s", exc.code, refs)  # refs stay server-side
-        body = ErrorResponse(error=ErrorBody(code=mapped.code, message=mapped.message))
-        return JSONResponse(status_code=mapped.status_code, content=body.model_dump(mode="json"))
+        return render_error(mapped.status_code, mapped.code, mapped.message)
 
 
 @router.post("/accounts/link", status_code=201)

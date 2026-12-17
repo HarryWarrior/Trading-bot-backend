@@ -1,6 +1,6 @@
 # 009 — Observability: Structured Logging, Request Tracing & User Audit Trail (design)
 
-- **Status:** draft
+- **Status:** done
 - **Date:** 2026-12-17
 - **Repos:** backend (this doc) · frontend counterpart: `trading-bot-frontend/specs/009-observability-ui/design.md`
 - **Services touched:** `libs/shared` (`trading_shared`), `auth`, `journal`, `analytics`, `mt5`, `mt5-bridge`, `strategies`, `backtester`, `execution`, new `audit` (`audit_db`, port `8010`), and future services (`journal-ai`, `ml-lab`, `market-intel`, `research-agents`)

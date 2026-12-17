@@ -59,7 +59,7 @@ from mt5_bridge_service.domain.errors import DomainError
 from mt5_bridge_service.domain.token import IngestToken
 from trading_shared.auth import CurrentUser, current_user_dependency
 from trading_shared.envelope import Page, PageParams, SuccessResponse, build_pagination, ok
-from trading_shared.errors import AppError, ErrorBody, ErrorResponse
+from trading_shared.errors import AppError, render_error
 from trading_shared.http import page_params
 
 EA_DOWNLOAD_NAME = "TradingJournalBridge.ex5"
@@ -97,10 +97,7 @@ def register_bridge_error_mapping(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError) -> JSONResponse:
         mapped = to_app_error(exc)
-        body = ErrorResponse(
-            error=ErrorBody(code=mapped.code, message=mapped.message, details=mapped.details)
-        )
-        return JSONResponse(status_code=mapped.status_code, content=body.model_dump(mode="json"))
+        return render_error(mapped.status_code, mapped.code, mapped.message, details=mapped.details)
 
 
 # --- EA-facing ------------------------------------------------------------------------------

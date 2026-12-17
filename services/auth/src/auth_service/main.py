@@ -8,17 +8,20 @@ from auth_service.adapters.inbound.http.router import register_auth_error_mappin
 from auth_service.application.ports.email import EmailSender
 from auth_service.bootstrap import build_container
 from auth_service.settings import AuthSettings
+from trading_shared.audit import AuditRecorder
 from trading_shared.errors import register_error_handlers
 from trading_shared.logging import configure_logging
 from trading_shared.request_id import RequestIdMiddleware
 
 
 def create_app(
-    settings: AuthSettings | None = None, email_sender: EmailSender | None = None
+    settings: AuthSettings | None = None,
+    email_sender: EmailSender | None = None,
+    audit: AuditRecorder | None = None,
 ) -> FastAPI:
     settings = settings or AuthSettings()
-    configure_logging(settings.log_level)
-    container = build_container(settings, email_sender=email_sender)
+    configure_logging(settings.log_level, service_name=settings.service_name)
+    container = build_container(settings, email_sender=email_sender, audit=audit)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

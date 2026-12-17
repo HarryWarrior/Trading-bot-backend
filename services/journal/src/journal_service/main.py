@@ -14,7 +14,7 @@ from trading_shared.request_id import RequestIdMiddleware
 
 def create_app(settings: JournalSettings | None = None) -> FastAPI:
     settings = settings or JournalSettings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, service_name=settings.service_name)
     container = build_container(settings)
 
     @asynccontextmanager
