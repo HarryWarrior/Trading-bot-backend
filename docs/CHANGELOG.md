@@ -18,6 +18,10 @@
 ### Changed (spec 002 final review)
 - mt5-bridge: `/ingest/deals` answers also carry `balance_events` and `skipped` positions (logged at WARNING); a journal-rejected batch logs its ticket range and count.
 
+### Added (Specs & Research)
+- `docs/integrations/README.md`: evaluated 24+ AI/ML, backtesting, MCP, and fundamental/portfolio GitHub repositories (with SaaS license verdicts) and documented the sibling `trading-ai-lab` quarantine workspace.
+- `specs/`: verified `002` & `003` as `done`; enriched draft `004`; drafted `005`–`013` and locked recommended design decisions in `009`–`012`; updated planned services (`journal-ai` port `8009`, `audit` port `8010`, `ml-lab`, `market-intel`, `research-agents`) in `docs/services-catalog.md`.
+
 ### Added (Spec 003)
 - **ADR 0005 (`docs/adr/0005-spec003-engine-and-ea-commands.md`):** adopted the clean-room Python `advance()` causal simulator + pure Python/NumPy risk metrics + adaptive EA command queue (`2 s` armed / `60 s` idle) based on quantitative benchmark in `trading-ai-lab/experiments/spec003_engine_eval/`.
 - `services/strategies` (port 8006, `strategies_db`): curated causal strategy templates (`ema_atr_trend`, `rsi_mean_reversion`), `CausalMarketView[:i+1]` causal slicing, versioned user strategies, trailing-slash collection route aliases (`POST /`, `GET /`) preventing cross-origin `307 -> 401` redirects via dev proxy, and service-key protected `/internal/{resolve,evaluate,signals}` endpoints.

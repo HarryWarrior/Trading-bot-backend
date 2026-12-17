@@ -6,6 +6,9 @@ evaluation here (accepted or rejected) so nobody repeats it.
 **Criteria:** license compatible with SaaS use · maintained (recent releases, issues answered) ·
 fits our stack (Python service or language-agnostic API) · works multi-user · cost · security.
 
+Deep source-code teardowns of the reference repositories live in the sibling experimentation workspace
+`../trading-ai-lab/docs/repos/` (never imported into production code when license-restricted).
+
 ## Evaluated
 
 | Name | URL | License | Purpose | Verdict | Spec | Date |
@@ -25,6 +28,27 @@ fits our stack (Python service or language-agnostic API) · works multi-user · 
 | kernc/backtesting.py · mementum/backtrader · polakowo/vectorbt · Lumiwealth/lumibot | GitHub OSS backtesters | AGPL-3.0 / GPL-3.0 / Apache-2.0 + Commons Clause / GPL-3.0 | Python backtesting/live frameworks | **Rejected for SaaS** (incompatible copyleft or commercial SaaS ban). Clean-room pattern references only (`[:i+1]` causal slicing, pessimistic SL/TP, `BrokerCapabilities`) | 003 | 2026-11-25 |
 | virattt/ai-hedge-fund · HKUDS/Vibe-Trading · ValueCell-ai/valuecell · ZhuLinsen/daily_stock_analysis · ariadng/metatrader-mcp-server | GitHub OSS refs | MIT / Apache-2.0 | Execution, risk, data resilience, WS quote streaming | **Clean-room pattern references** (`advance()`, `Mandate`, `HALT`, `BookMismatch`, `ClampEvent`, 3-step normalizer, `CircuitBreaker`, `QuoteServer` WS, MT5 hedging `position=ticket`) | 003 | 2026-11-25 |
 | Commercial Market Data Vendors (Twelve Data, Polygon/Massive, Databento, Tiingo, EODHD, Finnhub) | Vendor APIs | Commercial SaaS tiers | Multi-tenant historical & live candles | **Deferred to v2** (commercial display/redistribution tiers cost $399–$2,500+/mo; Dukascopy/HistData/OANDA forbid SaaS redistribution). v1 uses user's own MT5 EA market ingest (`POST /ingest/market`), owner `/rates`, and CSV/Parquet OHLCV import behind `MarketDataSource` | 003 | 2026-11-25 |
+| modelcontextprotocol/python-sdk (`FastMCP`) | https://github.com/modelcontextprotocol/python-sdk | MIT | Official Python MCP SDK (Streamable HTTP + stdio) | **Adopted candidate** for `journal-ai` MCP server (`004`); supports Streamable HTTP, `stdio`, and tool annotations | 004 | 2026-11-25 |
+| alpacahq/alpaca-mcp-server | https://github.com/alpacahq/alpaca-mcp-server | MIT | Official Alpaca MCP server (`FastMCP`) | **Architecture reference:** `TrustBoundaryMiddleware` (`api_structured` vs `external_text`), `HostOriginGuardMiddleware` (DNS-rebinding protection), OpenAPI allowlist + curated overrides (`004` adapts security middlewares without static process keys) | 004 | 2026-11-25 |
+| christospappas/ibkr-mcp | https://github.com/christospappas/ibkr-mcp | MIT (`LICENSE`) / ISC (`package.json`) | Strictly read-only IBKR MCP server | **Architecture reference:** read-only default (`readOnlyHint=True`, zero order-entry tools registered), strict temporal filter validation (`.strict()` + `.refine()`), dual `content` + `structuredContent` output | 004 | 2026-11-25 |
+| LuxAlgo/trade-journal | https://github.com/LuxAlgo/trade-journal | MIT + `TRADEMARKS.md` | Self-hosted trade journal + `@luxalgo/journal-core` | **Architecture/domain reference:** immutable `Execution` → stable `RoundTrip` key preserving human notes across re-syncs, `executionHash` SHA-256 dedupe, `mt5DealsAdapter`, strict `ai-scope` context (explicit filters, multi-currency split) | 002, 004 | 2026-11-25 |
+| Qoyyuum/mcp-metatrader5-server | https://github.com/Qoyyuum/mcp-metatrader5-server | None on disk (README claims MIT) | Monolithic MT5 MCP server | **Do not copy code** (no `LICENSE` file on disk). Domain reference only: `OrderRequest` per-action validation, `filling_mode` bitmask, `TRADE_RETCODE_*` catalog | 003 | 2026-11-25 |
+| ZhuLinsen/daily_stock_analysis | https://github.com/ZhuLinsen/daily_stock_analysis | MIT + Apache-2.0 (`screening/`) | Scheduled analysis & read-only MCP (`McpReadOnlySurface`) | **Architecture reference:** `McpReadOnlySurface`, output secret redaction (`redact_external_tool_result`), `stderr`-only logging, 4-step async job tools (`start_*` / `get_status` / `get_latest_*`), `CircuitBreaker`, `data_quality` | 003, 004, 007 | 2026-11-25 |
+| AI4Finance-Foundation/FinRobot (`finrobot_desktop` V2) | https://github.com/AI4Finance-Foundation/FinRobot | Apache-2.0 + `TRADEMARK_POLICY.md` | Verifiable financial AI platform | **Architecture reference:** `audit_narrative_numeric_grounding`, `enforce_artifact_contract`, `<untrusted_*>` input sanitization, structural JSON compaction | 004, 007 | 2026-11-25 |
+| TauricResearch/TradingAgents | https://github.com/TauricResearch/TradingAgents | Apache-2.0 | Traceable research CLI (`v1.0.1` TS) | **Architecture reference:** `EvidenceStore` (`e1..eN` + `{"ref": "eN", "path": "..."}` numeric citation enforcement) and ex-post `Memory`/`settlement` scoring against real outcomes | 004, 007 | 2026-11-25 |
+| HKUDS/Vibe-Trading | https://github.com/HKUDS/Vibe-Trading | MIT + `NOTICE` | Quant research, `ShadowAccount`, MCP (`FastMCP`) | **Architecture reference:** `ShadowAccount` deterministic PnL attribution (noise/missed/overtrading), `_ToolPolicyMiddleware`, `_HostGuardMiddleware`, zero order-entry tools on public MCP | 003, 004 | 2026-11-25 |
+| virattt/dexter | https://github.com/virattt/dexter | None on disk (`README` claims MIT; no `LICENSE` file) | Deep financial research agent (`TS`/`Bun`) | **Do not copy code** (no `LICENSE` file on disk). Clean-room pattern reference only: 3-tier context compaction + `memory_flush`, `partitionToolCalls` (read parallel / mutate serial), rubric contradiction veto | 004, 007 | 2026-11-25 |
+| microsoft/qlib | https://github.com/microsoft/qlib | MIT | Quantitative ML investment platform | **Lab/pattern candidate:** `DataHandlerLP` (`DK_I`/`DK_L` fit-on-train-only), AST `expression_parser.py`, MongoDB `TaskManager`; not embedded directly in FastAPI due to global state | 006 | 2026-11-25 |
+| microsoft/RD-Agent | https://github.com/microsoft/RD-Agent | MIT | Automated quant R&D agent loop | **Lab/pattern candidate:** `Trace` DAG (`Hypothesis` → `Experiment` → `Feedback` + SOTA), `LinearThompsonTwoArm`, `corr >= 0.99` factor dedupe, Docker sandbox (`_resolve_workspace_path`) | 006 | 2026-11-25 |
+| ICT-FinD-Lab/alphagen | https://github.com/ICT-FinD-Lab/alphagen | None on disk | RL formulaic alpha mining | **Do not copy code** (no `LICENSE` file). Conceptual reference only: closed typed AST (`ExpressionBuilder`) avoiding `eval()` | 006 | 2026-11-25 |
+| shiyu-coder/Kronos | https://github.com/shiyu-coder/Kronos | MIT code (HF weights separate; `Kronos-large` closed) | K-line candlestick foundation model | **Lab-only batch candidate:** synthetic scenario generation / volatility percentiles; avoid `finetune_csv` future-leakage bug and never run in MQL5/tick live | 006 | 2026-11-25 |
+| Ezee-Kits/FOREX-TRADING-BOT | https://github.com/Ezee-Kits/FOREX-TRADING-BOT | MIT | LightGBM + Optuna + SHAP + MT5 prototype | **Domain reference only** (monolithic code with CV leakage/bugs): ATR triple-barrier, cross-fold SHAP stability ratio, `spread / SL_distance <= 0.15` | 006 | 2026-11-25 |
+| Anaswar-ash/MT5-PY-AI-Tbot | https://github.com/Anaswar-ash/MT5-PY-AI-Tbot | MIT | Python → ONNX → MQL5 EA tutorial | **Concept reference only** (has `ZipMap` mismatch and tick-level bugs): `sklearn` `Pipeline` + `skl2onnx` (`zipmap=False`) → MQL5 `#resource` `OnnxCreateFromBuffer` on closed bars | 005, 006 | 2026-11-25 |
+| openbq-org/OpenBB | https://github.com/openbq-org/OpenBB | Apache-2.0 (V5; verify pinned tag) | Open Data Platform for fundamentals/market/agents | **Candidate** for `007` unified market/fundamental data gateway | 007 | 2026-11-25 |
+| dgunning/edgartools | https://github.com/dgunning/edgartools | MIT | SEC EDGAR parser (10-K/10-Q/XBRL/13F/Form 4) | **Adopted candidate** for US fundamental data ingestion in `007` | 007 | 2026-11-25 |
+| ProsusAI/finBERT | https://github.com/ProsusAI/finBERT | Apache-2.0 | Financial BERT sentiment classifier | **Adopted candidate** for low-cost batch financial news sentiment scoring in `007` | 007 | 2026-11-25 |
+| skfolio/skfolio · dcajasn/Riskfolio-Lib · PyPortfolio/PyPortfolioOpt | https://github.com/skfolio/skfolio | BSD-3-Clause / BSD-3-Clause / MIT | Portfolio optimization (CV, CVaR/CDaR, Black-Litterman) | **Adopted candidates** for deterministic portfolio allocation in `007` | 007 | 2026-11-25 |
+| wangzhe3224/valueinvest | https://github.com/wangzhe3224/valueinvest | MIT in `pyproject.toml` (no `LICENSE` file on disk) | Agent-oriented value investing formulas | **Clean-room reference:** `BaseValuation` (`FieldRequirement`, `applicability`, `is_reliable`), `true_fcf = fcf - sbc`, `freshness.py` | 007 | 2026-11-25 |
 
 ### MT5 EA bridge research summary (spec 002, task 1)
 
@@ -48,8 +72,9 @@ fits our stack (Python service or language-agnostic API) · works multi-user · 
 
 | Area | Candidates | Spec |
 |---|---|---|
-| MT5 EA bridge and MetaApi | Researched 2026-11-24, see Evaluated | 002 |
-| Backtesting engines | backtesting.py, vectorbt, backtrader, NautilusTrader, QuantConnect Lean | 003 |
-| Live execution | NautilusTrader adapters, Interactive Brokers API (`ib_async`) | 003 |
-| Market data | Broker feeds via EA, free/paid data vendors | 003 |
-| AI journaling | MCP Python SDK, Claude API | 004 |
+| Backtest & live engine | Detailed benchmarking of `NautilusTrader` vs `QuantConnect/Lean` inside `trading-ai-lab` | 003 |
+| Live execution | `NautilusTrader` IBKR adapter vs `ib_async` + MT5 EA command channel | 003 |
+| Market data vendors | Paid/commercial FX, equities and fundamentals vendors with SaaS redistribution rights | 003, 007 |
+| AI journaling | `modelcontextprotocol/python-sdk` Streamable HTTP auth + behavioral leak rules | 004 |
+| ML & TSFMs | `RiskLabAI` / `lightgbm` / `skl2onnx` + `Kronos`/`TimesFM` benchmarks in `trading-ai-lab` | 006 |
+| Long-term & sentiment | `OpenBB` V5 tag audit, `edgartools`, `ProsusAI/finBERT`, `skfolio`, `Riskfolio-Lib`, `langchain-ai/langgraph` | 007 |
