@@ -213,6 +213,18 @@ async def test_mongo_market_and_command_repositories_roundtrip(db):
     assert len(await markets.list_candles("u1", symbol="EURUSD", timeframe="M15")) == 1
     assert await markets.list_candles("u2", symbol="EURUSD", timeframe="M15") == []
 
+    candle_later = replace(candle, time=T0 + timedelta(minutes=15))
+    candle_other = replace(candle, symbol="GBPUSD", timeframe="H1", time=T0 + timedelta(hours=1))
+    candle_u2 = replace(candle, user_id="u2", symbol="USDJPY", timeframe="M5")
+    await markets.upsert_candles([candle_later, candle_other, candle_u2])
+    assert await markets.list_candle_symbols("u1") == [
+        ("EURUSD", "M15", 2, T0, T0 + timedelta(minutes=15)),
+        ("GBPUSD", "H1", 1, T0 + timedelta(hours=1), T0 + timedelta(hours=1)),
+    ]
+    assert await markets.list_candle_symbols("u2") == [
+        ("USDJPY", "M5", 1, T0, T0),
+    ]
+
     quote = QuoteSnapshot(
         user_id="u1",
         account_ref="123@Broker-Demo",
@@ -280,3 +292,35 @@ async def test_mongo_market_and_command_repositories_roundtrip(db):
     )
     assert acked.status == CommandStatus.ACKED_DONE
     assert acked.position_ticket == 777
+
+    # FETCH_CANDLES roundtrip and >= 120s lease duration
+    fc_start = T0 - timedelta(days=30)
+    fc_end = T0
+    fc_cmd = BrokerCommand.create(
+        id="c-fc",
+        user_id="u1",
+        account_ref="123@Broker-Demo",
+        command_id="cmd-fc",
+        deployment_id="backtester-sync",
+        action=CommandAction.FETCH_CANDLES,
+        symbol="EURUSD",
+        timeframe="H1",
+        start_time=fc_start,
+        end_time=fc_end,
+        ttl_seconds=300,
+        now=T0,
+    )
+    stored_fc, created_fc = await commands.enqueue_idempotent(fc_cmd)
+    assert created_fc is True
+    assert stored_fc.timeframe == "H1"
+    assert stored_fc.start_time == fc_start
+    assert stored_fc.end_time == fc_end
+
+    lease_at = T0 + timedelta(seconds=5)
+    leased_fc = await commands.lease_next("u1", "123@Broker-Demo", lease_at, 15)
+    assert leased_fc is not None
+    assert leased_fc.action == CommandAction.FETCH_CANDLES
+    assert leased_fc.timeframe == "H1"
+    assert leased_fc.start_time == fc_start
+    assert leased_fc.end_time == fc_end
+    assert leased_fc.lease_expires_at == lease_at + timedelta(seconds=120)

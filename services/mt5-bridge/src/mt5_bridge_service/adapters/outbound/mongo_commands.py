@@ -12,6 +12,7 @@ from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from mt5_bridge_service.domain.command import (
+    FETCH_CANDLES_LEASE_SECONDS,
     BrokerCommand,
     CommandAck,
     CommandAction,
@@ -139,6 +140,23 @@ class MongoCommandRepository:
             sort=[("created_at", ASCENDING)],
             return_document=ReturnDocument.AFTER,
         )
+        effective_fetch_lease = max(lease_seconds, FETCH_CANDLES_LEASE_SECONDS)
+        if (
+            doc is not None
+            and doc.get("action") == CommandAction.FETCH_CANDLES.value
+            and effective_fetch_lease > lease_seconds
+        ):
+            extended = await self._col.find_one_and_update(
+                {
+                    "_id": doc["_id"],
+                    "user_id": user_id,
+                    "status": CommandStatus.LEASED.value,
+                },
+                {"$set": {"lease_expires_at": now + timedelta(seconds=effective_fetch_lease)}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if extended is not None:
+                doc = extended
         return None if doc is None else self._to_domain(doc)
 
     async def ack_command(
@@ -207,6 +225,9 @@ class MongoCommandRepository:
             "position_ticket": cmd.position_ticket,
             "magic": cmd.magic,
             "comment": cmd.comment,
+            "timeframe": cmd.timeframe,
+            "start_time": cmd.start_time,
+            "end_time": cmd.end_time,
             "status": cmd.status.value,
             "retcode": cmd.retcode,
             "retcode_class": cmd.retcode_class.value if cmd.retcode_class else None,
@@ -237,6 +258,9 @@ class MongoCommandRepository:
             position_ticket=doc.get("position_ticket"),
             magic=doc.get("magic", 3001),
             comment=doc.get("comment", ""),
+            timeframe=doc.get("timeframe"),
+            start_time=doc.get("start_time"),
+            end_time=doc.get("end_time"),
             status=CommandStatus(doc["status"]),
             retcode=doc.get("retcode"),
             retcode_class=RetcodeClass(raw_rc) if raw_rc else None,

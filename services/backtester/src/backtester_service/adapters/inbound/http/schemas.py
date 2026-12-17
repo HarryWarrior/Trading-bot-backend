@@ -50,6 +50,29 @@ class CandleSymbolOut(BaseModel):
     last_time: datetime | None
 
 
+class SyncCandlesIn(BaseModel):
+    symbol: str = Field(min_length=1, max_length=32)
+    timeframe: str = Field(min_length=2, max_length=16)
+    start_date: AwareDatetime
+    end_date: AwareDatetime
+    account_ref: str | None = Field(default=None, max_length=128)
+
+
+class SyncCandlesOut(BaseModel):
+    command_id: str
+    account_ref: str
+    status: str
+    symbol: str
+    timeframe: str
+
+
+class CandleSyncStatusOut(BaseModel):
+    command_id: str
+    status: str
+    message: str
+    account_ref: str
+
+
 class RiskMetricsOut(BaseModel):
     total_trades: int
     winning_trades: int

@@ -24,6 +24,7 @@ from mt5_bridge_service.application.use_cases.list_accounts import AccountOvervi
 from mt5_bridge_service.domain.account import BrokerAccount, Heartbeat
 from mt5_bridge_service.domain.command import (
     DEFAULT_COMMAND_TTL_SECONDS,
+    MAX_COMMAND_TTL_SECONDS,
     BrokerCommand,
     CommandAck,
     CommandAction,
@@ -367,6 +368,10 @@ class AccountEnvelope(BaseModel):
     command_poll_interval_seconds: int = 60
 
 
+class AccountListOut(BaseModel):
+    items: list[AccountOut]
+
+
 class ArmAccountIn(BaseModel):
     armed: bool
 
@@ -479,7 +484,10 @@ class EnqueueCommandIn(BaseModel):
     position_ticket: int | None = Field(default=None, gt=0)
     magic: int = 3001
     comment: str = Field(default="", max_length=64)
-    ttl_seconds: int = Field(default=DEFAULT_COMMAND_TTL_SECONDS, gt=0, le=3600)
+    timeframe: str | None = Field(default=None, max_length=16)
+    start_time: AwareDatetime | None = None
+    end_time: AwareDatetime | None = None
+    ttl_seconds: int = Field(default=DEFAULT_COMMAND_TTL_SECONDS, gt=0, le=MAX_COMMAND_TTL_SECONDS)
 
 
 class BrokerCommandOut(BaseModel):
@@ -497,6 +505,9 @@ class BrokerCommandOut(BaseModel):
     position_ticket: int | None
     magic: int
     comment: str
+    timeframe: str | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
     status: str
     retcode: int | None
     retcode_class: str | None
@@ -525,6 +536,9 @@ class BrokerCommandOut(BaseModel):
             position_ticket=cmd.position_ticket,
             magic=cmd.magic,
             comment=cmd.comment,
+            timeframe=cmd.timeframe,
+            start_time=cmd.start_time.astimezone(UTC) if cmd.start_time is not None else None,
+            end_time=cmd.end_time.astimezone(UTC) if cmd.end_time is not None else None,
             status=cmd.status.value,
             retcode=cmd.retcode,
             retcode_class=cmd.retcode_class.value if cmd.retcode_class else None,
@@ -550,6 +564,18 @@ class NextCommandEnvelope(BaseModel):
 
 class CandleListOut(BaseModel):
     items: list[MarketCandleOut]
+
+
+class CandleSymbolOut(BaseModel):
+    symbol: str
+    timeframe: str
+    count: int
+    first_time: datetime | None
+    last_time: datetime | None
+
+
+class CandleSymbolListOut(BaseModel):
+    items: list[CandleSymbolOut]
 
 
 class QuoteListOut(BaseModel):

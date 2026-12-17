@@ -36,6 +36,7 @@ input string StreamSymbols          = "";         // Comma-separated symbols (em
 input ENUM_TIMEFRAMES StreamTimeframe = PERIOD_M15; // Candle timeframe streamed for paper/live
 input bool   EnableOrderExecution   = false;      // Opt-in to poll and execute bridge commands
 input string BrokerTimezone         = "";         // Optional e.g. America/New_York+7
+input int    BackfillBars           = 2000;       // Initial closed candles backfilled per symbol on startup (0 = disabled)
 
 //--- contract constants (must match the bridge; checked by test_ea_contract.py)
 #define DEALS_PATH            "/api/v1/mt5-bridge/ingest/deals"
@@ -45,7 +46,10 @@ input string BrokerTimezone         = "";         // Optional e.g. America/New_Y
 #define COMMANDS_NEXT_PATH    "/api/v1/mt5-bridge/commands/next"
 #define COMMANDS_ACK_PREFIX   "/api/v1/mt5-bridge/commands/"
 #define BATCH_SIZE            200
+#define CANDLE_BATCH_SIZE     200
+#define MAX_BACKFILL_BARS     10000
 #define HEARTBEAT_SECONDS     60
+#define IDLE_COMMAND_POLL_SECONDS 5
 #define ARMED_POLL_SECONDS    2
 
 //--- local tuning
@@ -78,6 +82,7 @@ string   g_hwm_name = "";
 bool     g_started = false;
 bool     g_stopped = false;
 bool     g_heartbeat_ok = false;   // backfill and flushing wait for one accepted heartbeat
+bool     g_candles_backfilled = false;
 bool     g_url_alerted = false;
 int      g_failures = 0;
 datetime g_next_retry = 0;        // local PC time
@@ -85,8 +90,9 @@ datetime g_hwm_time = 0;          // newest queued deal time (broker server time
 ulong    g_recent_tickets[];      // tickets queued within the scan overlap window
 datetime g_recent_times[];
 int      g_recent_count = 0;
-int      g_poll_seconds = HEARTBEAT_SECONDS;
+int      g_poll_seconds = IDLE_COMMAND_POLL_SECONDS;
 datetime g_last_heartbeat_local = 0;
+datetime g_last_sync_local = 0;
 string   g_processed_cmd_ids[128];
 int      g_processed_cmd_idx = 0;
 
@@ -128,6 +134,26 @@ string SanitizeName(const string text, const int max_chars)
       ushort c = StringGetCharacter(text, i);
       bool ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46;
       out += ok ? ShortToString(c) : "_";
+     }
+   return out;
+  }
+
+string UrlEncode(const string text)
+  {
+   uchar bytes[];
+   int len = StringToCharArray(text, bytes, 0, WHOLE_ARRAY, CP_UTF8);
+   string out = "";
+   for(int i = 0; i < len; i++)
+     {
+      uchar c = bytes[i];
+      if(c == 0)
+         break;
+      bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+      if(unreserved)
+         out += ShortToString((ushort)c);
+      else
+         out += StringFormat("%%%02X", (int)c);
      }
    return out;
   }
@@ -228,6 +254,26 @@ string UtcIso(const datetime server_time, const int offset_seconds)
    MqlDateTime st;
    TimeToStruct((datetime)((long)server_time - offset_seconds), st);
    return StringFormat("%04d-%02d-%02dT%02d:%02d:%02dZ", st.year, st.mon, st.day, st.hour, st.min, st.sec);
+  }
+
+datetime ParseUtcIsoToServer(const string iso, const int offset_seconds)
+  {
+   if(StringLen(iso) < 19)
+      return 0;
+   MqlDateTime st;
+   ZeroMemory(st);
+   st.year = (int)StringToInteger(StringSubstr(iso, 0, 4));
+   st.mon  = (int)StringToInteger(StringSubstr(iso, 5, 2));
+   st.day  = (int)StringToInteger(StringSubstr(iso, 8, 2));
+   st.hour = (int)StringToInteger(StringSubstr(iso, 11, 2));
+   st.min  = (int)StringToInteger(StringSubstr(iso, 14, 2));
+   st.sec  = (int)StringToInteger(StringSubstr(iso, 17, 2));
+   if(st.year < 1970 || st.mon < 1 || st.mon > 12 || st.day < 1 || st.day > 31)
+      return 0;
+   datetime utc_dt = StructToTime(st);
+   if(utc_dt <= 0)
+      return 0;
+   return (datetime)((long)utc_dt + offset_seconds);
   }
 
 //+------------------------------------------------------------------+
@@ -723,7 +769,9 @@ void UpdateAdaptivePollInterval(const string reply)
       raw = JsonExtractField(reply, "poll_interval_seconds");
    int desired = (int)StringToInteger(raw);
    if(desired < ARMED_POLL_SECONDS)
-      desired = HEARTBEAT_SECONDS;
+      desired = IDLE_COMMAND_POLL_SECONDS;
+   else if(desired > IDLE_COMMAND_POLL_SECONDS)
+      desired = IDLE_COMMAND_POLL_SECONDS;
    if(desired != g_poll_seconds)
      {
       g_poll_seconds = desired;
@@ -740,7 +788,23 @@ string TimeframeName(const ENUM_TIMEFRAMES tf)
    if(tf == PERIOD_H1) return "H1";
    if(tf == PERIOD_H4) return "H4";
    if(tf == PERIOD_D1) return "D1";
+   if(tf == PERIOD_W1) return "W1";
+   if(tf == PERIOD_MN1) return "MN1";
    return "M15";
+  }
+
+ENUM_TIMEFRAMES StringToTimeframe(const string tf)
+  {
+   if(tf == "M1") return PERIOD_M1;
+   if(tf == "M5") return PERIOD_M5;
+   if(tf == "M15") return PERIOD_M15;
+   if(tf == "M30") return PERIOD_M30;
+   if(tf == "H1") return PERIOD_H1;
+   if(tf == "H4") return PERIOD_H4;
+   if(tf == "D1") return PERIOD_D1;
+   if(tf == "W1") return PERIOD_W1;
+   if(tf == "MN1") return PERIOD_MN1;
+   return PERIOD_CURRENT;
   }
 
 ENUM_ORDER_TYPE_FILLING SelectFillingMode(const string symbol)
@@ -789,6 +853,124 @@ void RememberProcessedCommand(const string command_id)
    g_processed_cmd_idx = (g_processed_cmd_idx + 1) % 128;
   }
 
+int ResolveStreamSymbols(string &symbols[])
+  {
+   ArrayResize(symbols, 0);
+   int count = 0;
+   if(TrimText(StreamSymbols) == "")
+     {
+      ArrayResize(symbols, 1);
+      symbols[0] = _Symbol;
+      return 1;
+     }
+   string parts[];
+   int n = StringSplit(StreamSymbols, ',', parts);
+   for(int i = 0; i < n; i++)
+     {
+      string s = TrimText(parts[i]);
+      if(s != "")
+        {
+         ArrayResize(symbols, count + 1);
+         symbols[count++] = s;
+        }
+     }
+   return count;
+  }
+
+string CandleJson(const string sym, const string tf_str, const MqlRates &rate, const int offset)
+  {
+   return "{\"symbol\":" + JsonString(sym) +
+          ",\"timeframe\":" + JsonString(tf_str) +
+          ",\"time\":\"" + UtcIso(rate.time, offset) + "\"" +
+          ",\"open\":\"" + Num(rate.open) + "\"" +
+          ",\"high\":\"" + Num(rate.high) + "\"" +
+          ",\"low\":\"" + Num(rate.low) + "\"" +
+          ",\"close\":\"" + Num(rate.close) + "\"" +
+          ",\"tick_volume\":" + IntegerToString((long)rate.tick_volume) +
+          ",\"spread_points\":" + IntegerToString(rate.spread) + "}";
+  }
+
+void BackfillMarketCandles()
+  {
+   if(!g_started || g_stopped || !g_heartbeat_ok || g_candles_backfilled)
+      return;
+   int bars_to_fetch = BackfillBars;
+   if(bars_to_fetch <= 0)
+     {
+      g_candles_backfilled = true;
+      return;
+     }
+   if(bars_to_fetch > MAX_BACKFILL_BARS)
+      bars_to_fetch = MAX_BACKFILL_BARS;
+   int offset = 0;
+   if(!ServerOffsetSeconds(offset))
+      return;
+   string symbols[];
+   int count = ResolveStreamSymbols(symbols);
+   if(count == 0)
+     {
+      g_candles_backfilled = true;
+      return;
+     }
+
+   string tf_str = TimeframeName(StreamTimeframe);
+   bool all_ok = true;
+   for(int i = 0; i < count; i++)
+     {
+      string sym = symbols[i];
+      SymbolSelect(sym, true);
+      MqlRates rates[];
+      ArraySetAsSeries(rates, false);
+      int copied = CopyRates(sym, StreamTimeframe, 1, bars_to_fetch, rates);
+      if(copied <= 0)
+        {
+         Print("TradingJournalBridge: CopyRates returned ", copied, " bars for ", sym, " ", tf_str,
+               " (error ", GetLastError(), ").");
+         continue;
+        }
+      int sent_idx = 0;
+      while(sent_idx < copied)
+        {
+         int batch_end = sent_idx + CANDLE_BATCH_SIZE;
+         if(batch_end > copied)
+            batch_end = copied;
+         string candles_json = "";
+         for(int b = sent_idx; b < batch_end; b++)
+           {
+            if(candles_json != "")
+               candles_json += ",";
+            candles_json += CandleJson(sym, tf_str, rates[b], offset);
+           }
+         string body = "{\"account_login\":" + IntegerToString(g_login) +
+                       ",\"server\":" + JsonString(g_server) +
+                       ",\"candles\":[" + candles_json + "]" +
+                       ",\"quotes\":[]}";
+         string reply = "";
+         int status = Post(MARKET_PATH, body, reply);
+         SendOutcome outcome = Classify(status);
+         if(outcome == SEND_UNAUTHORIZED)
+           {
+            StopUnauthorized();
+            return;
+           }
+         if(outcome == SEND_RETRY)
+           {
+            all_ok = false;
+            Print("TradingJournalBridge: market backfill batch paused on ", sym, " (HTTP ", status, "); will retry.");
+            return;
+           }
+         if(outcome == SEND_DROP)
+            Print("TradingJournalBridge: market backfill batch dropped for ", sym, " (HTTP ", status, " ", ErrorCodeOf(reply), ").");
+         sent_idx = batch_end;
+        }
+     }
+   if(all_ok)
+     {
+      g_candles_backfilled = true;
+      Print("TradingJournalBridge: historical candle backfill complete (", count, " symbol(s), up to ", bars_to_fetch, " ", tf_str, " bars).");
+     }
+  }
+
 void PushMarketSnapshot()
   {
    if(!g_started || g_stopped || !g_heartbeat_ok)
@@ -797,27 +979,7 @@ void PushMarketSnapshot()
    if(!ServerOffsetSeconds(offset))
       return;
    string symbols[];
-   int count = 0;
-   if(TrimText(StreamSymbols) == "")
-     {
-      ArrayResize(symbols, 1);
-      symbols[0] = _Symbol;
-      count = 1;
-     }
-   else
-     {
-      string parts[];
-      int n = StringSplit(StreamSymbols, ',', parts);
-      for(int i = 0; i < n; i++)
-        {
-         string s = TrimText(parts[i]);
-         if(s != "")
-           {
-            ArrayResize(symbols, count + 1);
-            symbols[count++] = s;
-           }
-        }
-     }
+   int count = ResolveStreamSymbols(symbols);
    if(count == 0)
       return;
 
@@ -834,15 +996,7 @@ void PushMarketSnapshot()
            {
             if(candles_json != "")
                candles_json += ",";
-            candles_json += "{\"symbol\":" + JsonString(sym) +
-                            ",\"timeframe\":" + JsonString(tf_str) +
-                            ",\"time\":\"" + UtcIso(rates[b].time, offset) + "\"" +
-                            ",\"open\":\"" + Num(rates[b].open) + "\"" +
-                            ",\"high\":\"" + Num(rates[b].high) + "\"" +
-                            ",\"low\":\"" + Num(rates[b].low) + "\"" +
-                            ",\"close\":\"" + Num(rates[b].close) + "\"" +
-                            ",\"tick_volume\":" + IntegerToString((long)rates[b].tick_volume) +
-                            ",\"spread_points\":" + IntegerToString(rates[b].spread) + "}";
+            candles_json += CandleJson(sym, tf_str, rates[b], offset);
            }
         }
       MqlTick tick;
@@ -934,11 +1088,122 @@ void SendCommandAck(const string cmd_id,
    Post(path, body, reply);
   }
 
+void ExecuteFetchCandlesCommand(const string cmd_id, const string sym, const string reply)
+  {
+   string tf_str = JsonExtractField(reply, "timeframe");
+   string start_iso = JsonExtractField(reply, "start_time");
+   string end_iso = JsonExtractField(reply, "end_time");
+   ENUM_TIMEFRAMES tf = StringToTimeframe(tf_str);
+   if(sym == "" || tf == PERIOD_CURRENT)
+     {
+      SendCommandAck(cmd_id, "rejected", 0, "Invalid symbol or timeframe", 0, 0, 0.0);
+      return;
+     }
+   int offset = 0;
+   if(!ServerOffsetSeconds(offset))
+     {
+      SendCommandAck(cmd_id, "rejected", 0, "Cannot determine server UTC offset", 0, 0, 0.0);
+      return;
+     }
+   datetime start_server = ParseUtcIsoToServer(start_iso, offset);
+   datetime end_server = ParseUtcIsoToServer(end_iso, offset);
+   if(start_server <= 0 || end_server <= 0 || start_server >= end_server)
+     {
+      SendCommandAck(cmd_id, "rejected", 0, "Invalid start_time or end_time", 0, 0, 0.0);
+      return;
+     }
+
+   SymbolSelect(sym, true);
+   MqlRates rates[];
+   ArraySetAsSeries(rates, false);
+   int copied = 0;
+   for(int attempt = 0; attempt < 4; attempt++)
+     {
+      copied = CopyRates(sym, tf, start_server, end_server, rates);
+      if(copied > 0)
+         break;
+      if(attempt < 3)
+         Sleep(500);
+     }
+   if(copied < 0)
+     {
+      SendCommandAck(cmd_id, "rejected", (uint)GetLastError(),
+                     "CopyRates failed for " + sym + " " + tf_str, 0, 0, 0.0);
+      return;
+     }
+   if(copied == 0)
+     {
+      SendCommandAck(cmd_id, "done", 0, "Uploaded 0 candles", 0, 0, 0.0);
+      return;
+     }
+
+   datetime current_open_bar_time = iTime(sym, tf, 0);
+   int sent_count = 0;
+   int batch_count = 0;
+   string candles_json = "";
+   for(int b = 0; b < copied; b++)
+     {
+      if(current_open_bar_time > 0 && rates[b].time >= current_open_bar_time)
+         continue;
+      if(candles_json != "")
+         candles_json += ",";
+      candles_json += CandleJson(sym, tf_str, rates[b], offset);
+      batch_count++;
+      if(batch_count >= CANDLE_BATCH_SIZE)
+        {
+         string body = "{\"account_login\":" + IntegerToString(g_login) +
+                       ",\"server\":" + JsonString(g_server) +
+                       ",\"candles\":[" + candles_json + "]" +
+                       ",\"quotes\":[]}";
+         string post_reply = "";
+         int status = Post(MARKET_PATH, body, post_reply);
+         SendOutcome outcome = Classify(status);
+         if(outcome == SEND_UNAUTHORIZED)
+           {
+            StopUnauthorized();
+            return;
+           }
+         if(outcome != SEND_OK)
+           {
+            SendCommandAck(cmd_id, "rejected", (uint)status,
+                           "Candle upload failed (HTTP " + IntegerToString(status) + ")", 0, 0, 0.0);
+            return;
+           }
+         sent_count += batch_count;
+         candles_json = "";
+         batch_count = 0;
+        }
+     }
+   if(batch_count > 0)
+     {
+      string body = "{\"account_login\":" + IntegerToString(g_login) +
+                    ",\"server\":" + JsonString(g_server) +
+                    ",\"candles\":[" + candles_json + "]" +
+                    ",\"quotes\":[]}";
+      string post_reply = "";
+      int status = Post(MARKET_PATH, body, post_reply);
+      SendOutcome outcome = Classify(status);
+      if(outcome == SEND_UNAUTHORIZED)
+        {
+         StopUnauthorized();
+         return;
+        }
+      if(outcome != SEND_OK)
+        {
+         SendCommandAck(cmd_id, "rejected", (uint)status,
+                        "Candle upload failed (HTTP " + IntegerToString(status) + ")", 0, 0, 0.0);
+         return;
+        }
+      sent_count += batch_count;
+     }
+   SendCommandAck(cmd_id, "done", 0, "Uploaded " + IntegerToString(sent_count) + " candles", 0, 0, 0.0);
+  }
+
 void PollAndExecuteCommand()
   {
-   if(!EnableOrderExecution || !g_started || g_stopped || !g_heartbeat_ok)
+   if(!g_started || g_stopped || !g_heartbeat_ok)
       return;
-   string query = COMMANDS_NEXT_PATH + "?account_login=" + IntegerToString(g_login) + "&server=" + g_server;
+   string query = COMMANDS_NEXT_PATH + "?account_login=" + IntegerToString(g_login) + "&server=" + UrlEncode(g_server);
    string reply = "";
    int status = Post(query, "", reply, "GET");
    if(Classify(status) == SEND_UNAUTHORIZED)
@@ -956,13 +1221,25 @@ void PollAndExecuteCommand()
    if(cmd_id == "" || action == "")
       return;
 
+   string sym = JsonExtractField(reply, "symbol");
+   if(action == "FETCH_CANDLES")
+     {
+      ExecuteFetchCandlesCommand(cmd_id, sym, reply);
+      return;
+     }
+
+   if(!EnableOrderExecution)
+     {
+      SendCommandAck(cmd_id, "rejected", 0, "Order execution disabled in EA", 0, 0, 0.0);
+      return;
+     }
+
    if(action == "OPEN_MARKET" && IsOrderAlreadyProcessed(idemp_id))
      {
       SendCommandAck(cmd_id, "done", TRADE_RETCODE_DONE, "Already processed by EA guard", 0, 0, 0.0);
       return;
      }
 
-   string sym = JsonExtractField(reply, "symbol");
    string side = JsonExtractField(reply, "side");
    double vol = StringToDouble(JsonExtractField(reply, "volume_lots"));
    double sl = StringToDouble(JsonExtractField(reply, "sl"));
@@ -1042,7 +1319,7 @@ void PollAndExecuteCommand()
       SendCommandAck(cmd_id, "done", last_rc, "Flattened " + IntegerToString(closed), 0, 0, 0.0);
       return;
      }
-   else
+   else if(action == "OPEN_MARKET")
      {
       SymbolSelect(sym, true);
       int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
@@ -1057,6 +1334,11 @@ void PollAndExecuteCommand()
       request.magic = (ulong)magic;
       request.comment = comment;
       request.type_filling = SelectFillingMode(sym);
+     }
+   else
+     {
+      SendCommandAck(cmd_id, "rejected", 0, "Unsupported command action: " + action, 0, 0, 0.0);
+      return;
      }
 
    bool sent = OrderSend(request, res);
@@ -1105,8 +1387,12 @@ void SendHeartbeat()
      }
    else if(outcome == SEND_UNAUTHORIZED)
       StopUnauthorized();
-   else if(status != -1)
-      Print("TradingJournalBridge: heartbeat answered HTTP ", status, " ", ErrorCodeOf(reply));
+   else
+     {
+      g_last_heartbeat_local = TimeLocal();
+      if(status != -1)
+         Print("TradingJournalBridge: heartbeat answered HTTP ", status, " ", ErrorCodeOf(reply));
+     }
   }
 
 //+------------------------------------------------------------------+
@@ -1123,13 +1409,15 @@ void ResetState()
    g_started = false;
    g_stopped = false;
    g_heartbeat_ok = false;
+   g_candles_backfilled = false;
    g_url_alerted = false;
    g_failures = 0;
    g_next_retry = 0;
    g_hwm_time = 0;
    g_recent_count = 0;
-   g_poll_seconds = HEARTBEAT_SECONDS;
+   g_poll_seconds = IDLE_COMMAND_POLL_SECONDS;
    g_last_heartbeat_local = 0;
+   g_last_sync_local = 0;
    g_processed_cmd_idx = 0;
    for(int i = 0; i < 128; i++)
       g_processed_cmd_ids[i] = "";
@@ -1206,8 +1494,11 @@ bool Startup()
       return true;
    CollectNewDeals(OverlapStart(STARTUP_RESCAN_SECONDS));
    FlushQueue();
+   if(!g_candles_backfilled)
+      BackfillMarketCandles();
    PushMarketSnapshot();
    PushOpenPositions();
+   g_last_sync_local = TimeLocal();
    return true;
   }
 
@@ -1219,14 +1510,14 @@ int OnInit()
    ResetState();
    if(!ValidateInputs())
       return INIT_PARAMETERS_INCORRECT;
-   if(!EventSetTimer(HEARTBEAT_SECONDS))
+   if(!EventSetTimer(IDLE_COMMAND_POLL_SECONDS))
      {
       Print("TradingJournalBridge: cannot start the timer (error ", GetLastError(), ").");
       return INIT_FAILED;
      }
    if(!Startup())
       Print("TradingJournalBridge: waiting for the terminal to connect to a trade account (retry every ",
-            HEARTBEAT_SECONDS, " s).");
+            IDLE_COMMAND_POLL_SECONDS, " s).");
    return INIT_SUCCEEDED;
   }
 
@@ -1246,6 +1537,9 @@ void OnTimer()
       // Another account: start over with its own queue file and high-water mark.
       g_started = false;
       g_heartbeat_ok = false;
+      g_candles_backfilled = false;
+      g_last_heartbeat_local = 0;
+      g_last_sync_local = 0;
       g_recent_count = 0;
       ArrayResize(g_recent_tickets, 0);
       ArrayResize(g_recent_times, 0);
@@ -1255,15 +1549,22 @@ void OnTimer()
       Startup();
       return;
      }
-   if(g_last_heartbeat_local == 0 || TimeLocal() - g_last_heartbeat_local >= HEARTBEAT_SECONDS)
+   datetime now_local = TimeLocal();
+   if(g_last_heartbeat_local == 0 || now_local - g_last_heartbeat_local >= HEARTBEAT_SECONDS)
       SendHeartbeat();
    if(!g_heartbeat_ok)
       return;
-   // Also catches deals whose DEAL_ADD event arrived before the history had them.
-   CollectNewDeals(OverlapStart(SCAN_OVERLAP_SECONDS));
-   FlushQueue();
-   PushMarketSnapshot();
-   PushOpenPositions();
+   if(g_last_sync_local == 0 || now_local - g_last_sync_local >= HEARTBEAT_SECONDS)
+     {
+      g_last_sync_local = now_local;
+      // Also catches deals whose DEAL_ADD event arrived before the history had them.
+      CollectNewDeals(OverlapStart(SCAN_OVERLAP_SECONDS));
+      FlushQueue();
+      if(!g_candles_backfilled)
+         BackfillMarketCandles();
+      PushMarketSnapshot();
+      PushOpenPositions();
+     }
    PollAndExecuteCommand();
   }
 

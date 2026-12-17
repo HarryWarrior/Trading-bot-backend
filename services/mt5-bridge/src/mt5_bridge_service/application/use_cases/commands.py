@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 
 from mt5_bridge_service.application.ports.accounts import AccountRepository
@@ -38,6 +39,9 @@ class EnqueueCommand:
         position_ticket: int | None = None,
         magic: int = 3001,
         comment: str = "",
+        timeframe: str | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
         ttl_seconds: int = DEFAULT_COMMAND_TTL_SECONDS,
     ) -> tuple[BrokerCommand, bool]:
         cmd = BrokerCommand.create(
@@ -55,6 +59,9 @@ class EnqueueCommand:
             position_ticket=position_ticket,
             magic=magic,
             comment=comment,
+            timeframe=timeframe,
+            start_time=start_time,
+            end_time=end_time,
             now=self._clock.now(),
             ttl_seconds=ttl_seconds,
         )

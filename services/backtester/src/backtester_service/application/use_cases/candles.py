@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
-from backtester_service.application.ports.gateways import Clock
+from backtester_service.application.ports.gateways import Clock, MarketDataSource
 from backtester_service.application.ports.repositories import CandleRepository
-from backtester_service.domain.errors import InvalidCandlesCsv
+from backtester_service.domain.errors import InvalidBacktestRequest, InvalidCandlesCsv
 from backtester_service.domain.models import Bar
+
+logger = logging.getLogger(__name__)
 
 _MAX_CSV_ROWS = 50000
 
@@ -93,10 +97,87 @@ class ImportCandlesCsv:
 
 
 class ListCandleSymbols:
-    def __init__(self, candles: CandleRepository) -> None:
+    def __init__(
+        self,
+        candles: CandleRepository,
+        market_source: MarketDataSource | None = None,
+    ) -> None:
         self._candles = candles
+        self._market_source = market_source
 
     async def execute(
         self, user_id: str
     ) -> list[tuple[str, str, int, datetime | None, datetime | None]]:
-        return await self._candles.list_symbols(user_id)
+        local_rows = await self._candles.list_symbols(user_id)
+        bridge_rows: list[tuple[str, str, int, datetime | None, datetime | None]] = []
+        if self._market_source is not None:
+            try:
+                bridge_rows = await self._market_source.list_available_symbols(user_id)
+            except Exception as exc:
+                logger.warning("Unable to load bridge candle symbols for user %s: %s", user_id, exc)
+                bridge_rows = []
+        merged: dict[tuple[str, str], tuple[int, datetime | None, datetime | None]] = {}
+        for sym, tf, count, first, last in [*local_rows, *bridge_rows]:
+            key = (sym.strip().upper(), tf.strip().upper())
+            if key not in merged:
+                merged[key] = (count, first, last)
+                continue
+            prev_count, prev_first, prev_last = merged[key]
+            merged_first = (
+                first
+                if prev_first is None
+                else (prev_first if first is None else min(prev_first, first))
+            )
+            merged_last = (
+                last if prev_last is None else (prev_last if last is None else max(prev_last, last))
+            )
+            merged[key] = (max(prev_count, count), merged_first, merged_last)
+        return [
+            (sym, tf, cnt, first, last) for (sym, tf), (cnt, first, last) in sorted(merged.items())
+        ]
+
+
+_VALID_SYNC_TIMEFRAMES = frozenset({"M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN1"})
+
+
+class SyncCandlesFromBridge:
+    def __init__(self, market_source: MarketDataSource) -> None:
+        self._market_source = market_source
+
+    async def execute(
+        self,
+        user_id: str,
+        *,
+        symbol: str,
+        timeframe: str,
+        start_date: datetime,
+        end_date: datetime,
+        account_ref: str | None = None,
+    ) -> dict[str, Any]:
+        clean_symbol = symbol.strip().upper()
+        clean_tf = timeframe.strip().upper()
+        if not clean_symbol:
+            raise InvalidBacktestRequest("symbol is required")
+        if clean_tf not in _VALID_SYNC_TIMEFRAMES:
+            raise InvalidBacktestRequest(f"Unsupported timeframe: {timeframe!r}")
+        if start_date >= end_date:
+            raise InvalidBacktestRequest("start_date must be before end_date")
+        return await self._market_source.request_candle_sync(
+            user_id,
+            symbol=clean_symbol,
+            timeframe=clean_tf,
+            start=start_date,
+            end=end_date,
+            account_ref=account_ref,
+        )
+
+
+class GetCandleSyncStatus:
+    def __init__(self, market_source: MarketDataSource) -> None:
+        self._market_source = market_source
+
+    async def execute(self, user_id: str, command_id: str) -> dict[str, Any]:
+        clean_id = command_id.strip()
+        if not clean_id:
+            raise InvalidBacktestRequest("command_id is required")
+        return await self._market_source.get_candle_sync_status(user_id, clean_id)

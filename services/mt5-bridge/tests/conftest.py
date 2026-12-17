@@ -9,7 +9,13 @@ import pytest
 
 from mt5_bridge_service.application.ports.journal import IngestDealsResult
 from mt5_bridge_service.domain.account import BrokerAccount
-from mt5_bridge_service.domain.command import BrokerCommand, CommandAck, CommandStatus
+from mt5_bridge_service.domain.command import (
+    FETCH_CANDLES_LEASE_SECONDS,
+    BrokerCommand,
+    CommandAck,
+    CommandAction,
+    CommandStatus,
+)
 from mt5_bridge_service.domain.deal import RawDeal
 from mt5_bridge_service.domain.errors import CommandNotFound
 from mt5_bridge_service.domain.market import MarketCandle, OpenPositionSnapshot, QuoteSnapshot
@@ -162,6 +168,18 @@ class FakeMarketRepository:
         items.sort(key=lambda c: c.time)
         return items[:limit]
 
+    async def list_candle_symbols(
+        self, user_id: str
+    ) -> list[tuple[str, str, int, datetime | None, datetime | None]]:
+        grouped: dict[tuple[str, str], list[datetime]] = {}
+        for c in self.candles.values():
+            if c.user_id == user_id:
+                grouped.setdefault((c.symbol, c.timeframe), []).append(c.time)
+        return [
+            (sym, tf, len(times), min(times), max(times))
+            for (sym, tf), times in sorted(grouped.items())
+        ]
+
     async def list_quotes(
         self,
         user_id: str,
@@ -261,7 +279,13 @@ class FakeCommandRepository:
         if not candidates:
             return None
         candidates.sort(key=lambda c: c.created_at or now)
-        leased = candidates[0].lease(now, lease_seconds)
+        candidate = candidates[0]
+        effective_lease = (
+            max(lease_seconds, FETCH_CANDLES_LEASE_SECONDS)
+            if candidate.action == CommandAction.FETCH_CANDLES
+            else lease_seconds
+        )
+        leased = candidate.lease(now, effective_lease)
         self.rows[leased.id] = leased
         return leased
 

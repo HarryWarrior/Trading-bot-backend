@@ -33,6 +33,12 @@ class MarketRepository(Protocol):
         """List stored candles for ``user_id`` ordered oldest-to-newest by ``time``."""
         ...
 
+    async def list_candle_symbols(
+        self, user_id: str
+    ) -> list[tuple[str, str, int, datetime | None, datetime | None]]:
+        """Summarize stored candle ``(symbol, timeframe, count, first_time, last_time)`` for ``user_id``."""
+        ...
+
     async def list_quotes(
         self,
         user_id: str,

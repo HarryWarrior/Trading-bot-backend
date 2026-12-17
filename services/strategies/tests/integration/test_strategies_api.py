@@ -133,3 +133,17 @@ def test_strategies_lifecycle_and_tenant_isolation(client: TestClient):
     assert sigs.status_code == 200, sigs.text
     assert len(sigs.json()["data"]["signals"]) == len(bars)
     assert any(s["desired_side"] == "BUY" for s in sigs.json()["data"]["signals"])
+
+
+def test_trailing_slash_collection_routes_do_not_redirect(client: TestClient):
+    created = client.post(
+        f"{BASE}/",
+        json={"name": "Trailing Slash Strategy", "template_key": "ema_atr_trend", "params": {}},
+        headers=auth("alice"),
+        follow_redirects=False,
+    )
+    assert created.status_code == 201, created.text
+
+    listed = client.get(f"{BASE}/", headers=auth("alice"), follow_redirects=False)
+    assert listed.status_code == 200, listed.text
+    assert [s["name"] for s in listed.json()["data"]["items"]] == ["Trailing Slash Strategy"]

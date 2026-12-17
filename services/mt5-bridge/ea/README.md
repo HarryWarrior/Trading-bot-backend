@@ -14,16 +14,26 @@ has not been compiled or run yet; see [Limitations](#limitations).
 1. `OnInit`: validates the inputs, then (once the terminal is connected to an account) sends a
    **heartbeat first** (only the heartbeat creates the broker account on the server), then
    **backfills** the deal history with `HistorySelect` into a local file queue and sends it in
-   batches of at most 200 deals. Until one heartbeat has been accepted (API down, 5xx) nothing
-   is backfilled or flushed; the 60 s timer retries the heartbeat and the scan starts after it succeeds.
-   `OnTimer` and `OnTradeTransaction` act only while the terminal account (login and server) is the one the EA started with.
+   batches of at most 200 deals, and runs a one-time-per-session historical closed candle backfill
+   (`BackfillBars`, default `2000`, clamped to `0..10000`, `0` = disabled) in batches of at most
+   200 candles to `POST /ingest/market`. Until one heartbeat has been accepted (API down, 5xx)
+   nothing is backfilled or flushed; the 60 s timer retries the heartbeat and the scan starts after
+   it succeeds. `OnTimer` and `OnTradeTransaction` act only while the terminal account (login and
+   server) is the one the EA started with.
 2. `OnTradeTransaction` (`TRADE_TRANSACTION_DEAL_ADD`): re-scans the history from the high-water
    mark, queues the new deal in the file, then sends it.
-3. `OnTimer` (adaptive `60 s` idle, `2 s` when armed live via `command_poll_interval_seconds`):
-   - Every 60 s: sends heartbeat (`balance`, `equity`, `trade_mode`, `margin_mode`, `broker_timezone`).
-   - Re-scans deals, flushes queue, pushes closed candles & quotes (`POST /ingest/market`),
-     and syncs open positions (`POST /ingest/positions`).
-   - When `EnableOrderExecution = true`: polls `GET /commands/next`, runs `IsOrderAlreadyProcessed`
+3. `OnTimer` (adaptive `5 s` idle command poll, `2 s` when armed live or a command is pending via
+   `command_poll_interval_seconds`):
+   - Every `60 s` (`HEARTBEAT_SECONDS`): sends heartbeat (`balance`, `equity`, `trade_mode`,
+     `margin_mode`, `broker_timezone`), re-scans deals, flushes queue, pushes closed candles &
+     quotes (`POST /ingest/market`), and syncs open positions (`POST /ingest/positions`).
+   - On every timer tick (`5 s` idle, `2 s` armed): polls `GET /commands/next` (URL-encoding
+     `server` so broker names with spaces work).
+   - **Read-only `FETCH_CANDLES` (works even when `EnableOrderExecution = false`):** lazily loads
+     broker history with `SymbolSelect` + `CopyRates` (up to 3 retries), uploads closed bars in
+     batches of 200 to `POST /ingest/market`, and acknowledges `POST /commands/{id}/ack`.
+   - **Order execution (`OPEN_MARKET`, `CLOSE_POSITION`, `MODIFY_SL_TP`, `FLATTEN_ALL`):** strictly
+     requires `EnableOrderExecution = true` (rejected otherwise), runs `IsOrderAlreadyProcessed`
      before `OPEN_MARKET`, sets `request.position = position_ticket` for `CLOSE_POSITION`/`MODIFY_SL_TP`
      (MT5 Hedging-safe), selects `SYMBOL_FILLING_MODE`, and reports `POST /commands/{id}/ack`.
 
@@ -59,6 +69,9 @@ Resending is always safe: the server is idempotent by (user, account, deal ticke
      `https://api.example.com`). The EA appends `/api/v1/mt5-bridge/ingest/...`.
    - `IngestToken`: the token from step 1.
    - `AutoServerOffset` (default `true`) / `ServerUtcOffsetMinutes`: see time handling below.
+   - `BackfillBars` (default `2000`, clamped `0..10000`, `0` = disabled): initial closed candles on
+     `StreamTimeframe` backfilled per configured symbol (`StreamSymbols`, or chart symbol) on
+     startup in batches of at most 200 candles (`POST /ingest/market`).
 6. Enable **Algo Trading** in the toolbar. The chart comment shows
    `TradingJournalBridge: connected (...)` after the first heartbeat; the web app lists the account
    as connected.

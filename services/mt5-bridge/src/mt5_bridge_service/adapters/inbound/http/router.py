@@ -6,14 +6,15 @@ EA-facing (``Authorization: Bearer <ingest token>``):
 User-facing (JWT from auth):
     ``/tokens``, ``/accounts``, ``/candles``, ``/quotes``, ``/positions``, ``/commands``, ``/ea/download``.
 Internal service-facing (``X-Service-Key``):
-    ``/commands``, ``/commands/{id}``, ``/internal/market/candles``, ``/internal/market/quotes``,
+    ``/commands``, ``/commands/{id}``, ``/internal/market/candles``,
+    ``/internal/market/symbols``, ``/internal/market/quotes``,
     ``/internal/accounts/{account_ref}``, ``/internal/accounts/{account_ref}/positions``,
     ``/internal/accounts/{account_ref}/arm``.
 """
 
 import hmac
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TypeVar
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
@@ -22,10 +23,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from mt5_bridge_service.adapters.inbound.http.dependencies import get_container
 from mt5_bridge_service.adapters.inbound.http.schemas import (
     AccountEnvelope,
+    AccountListOut,
     AccountOut,
     ArmAccountIn,
     BrokerCommandOut,
     CandleListOut,
+    CandleSymbolListOut,
+    CandleSymbolOut,
     CommandAckIn,
     CommandEnvelope,
     CreatedTokenOut,
@@ -380,6 +384,9 @@ async def enqueue_command(
         position_ticket=body.position_ticket,
         magic=body.magic,
         comment=body.comment,
+        timeframe=body.timeframe,
+        start_time=body.start_time.astimezone(UTC) if body.start_time is not None else None,
+        end_time=body.end_time.astimezone(UTC) if body.end_time is not None else None,
         ttl_seconds=body.ttl_seconds,
     )
     response.status_code = 201 if created else 200
@@ -403,6 +410,32 @@ async def get_command_internal(
     )
 
 
+@router.get("/internal/commands/{command_id}")
+async def internal_get_command(
+    command_id: str,
+    user_id: str = Query(min_length=1),
+    _: None = Depends(_require_service_key),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[CommandEnvelope]:
+    cmd = await container.get_command.execute(user_id, command_id)
+    return ok(
+        CommandEnvelope(command=BrokerCommandOut.from_domain(cmd)), container.settings.version
+    )
+
+
+@router.get("/internal/accounts")
+async def internal_list_accounts(
+    user_id: str = Query(min_length=1),
+    _: None = Depends(_require_service_key),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[AccountListOut]:
+    overviews = await container.list_accounts.execute(user_id)
+    return ok(
+        AccountListOut(items=[AccountOut.from_overview(o) for o in overviews]),
+        container.settings.version,
+    )
+
+
 @router.get("/internal/market/candles")
 async def internal_list_candles(
     user_id: str = Query(min_length=1),
@@ -411,7 +444,7 @@ async def internal_list_candles(
     account_ref_q: str | None = Query(default=None, alias="account_ref"),
     start: datetime | None = Query(default=None),
     end: datetime | None = Query(default=None),
-    limit: int = Query(default=2000, ge=1, le=5000),
+    limit: int = Query(default=2000, ge=1, le=50000),
     _: None = Depends(_require_service_key),
     container: Container = Depends(get_container),
 ) -> SuccessResponse[CandleListOut]:
@@ -426,6 +459,30 @@ async def internal_list_candles(
     )
     return ok(
         CandleListOut(items=[MarketCandleOut.from_domain(c) for c in items]),
+        container.settings.version,
+    )
+
+
+@router.get("/internal/market/symbols")
+async def internal_list_candle_symbols(
+    user_id: str = Query(min_length=1),
+    _: None = Depends(_require_service_key),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[CandleSymbolListOut]:
+    rows = await container.list_candle_symbols.execute(user_id)
+    return ok(
+        CandleSymbolListOut(
+            items=[
+                CandleSymbolOut(
+                    symbol=sym,
+                    timeframe=tf,
+                    count=cnt,
+                    first_time=first,
+                    last_time=last,
+                )
+                for sym, tf, cnt, first, last in rows
+            ]
+        ),
         container.settings.version,
     )
 

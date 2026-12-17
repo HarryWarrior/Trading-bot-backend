@@ -26,8 +26,18 @@ class ListCandles:
             account_ref=account_ref.strip() if account_ref else None,
             start=start.astimezone(UTC) if start is not None else None,
             end=end.astimezone(UTC) if end is not None else None,
-            limit=max(1, min(limit, 5000)),
+            limit=max(1, min(limit, 50000)),
         )
+
+
+class ListCandleSymbols:
+    def __init__(self, markets: MarketRepository) -> None:
+        self._markets = markets
+
+    async def execute(
+        self, user_id: str
+    ) -> list[tuple[str, str, int, datetime | None, datetime | None]]:
+        return await self._markets.list_candle_symbols(user_id)
 
 
 class ListQuotes:

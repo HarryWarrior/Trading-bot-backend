@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import logging
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 import httpx
 
-from backtester_service.domain.errors import InvalidBacktestRequest, UpstreamUnavailable
+from backtester_service.domain.errors import (
+    InvalidBacktestRequest,
+    SyncCommandNotFound,
+    UpstreamUnavailable,
+)
 from backtester_service.domain.models import Bar, CausalSignal
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_iso(raw: str) -> datetime:
@@ -129,7 +137,7 @@ class BridgeCandlesSource:
             "user_id": user_id,
             "symbol": symbol.upper(),
             "timeframe": timeframe.upper(),
-            "limit": 5000,
+            "limit": 50000,
         }
         if start is not None:
             params["start"] = start.astimezone(UTC).isoformat().replace("+00:00", "Z")
@@ -160,3 +168,144 @@ class BridgeCandlesSource:
             )
             for c in items
         ]
+
+    async def list_available_symbols(
+        self, user_id: str
+    ) -> list[tuple[str, str, int, datetime | None, datetime | None]]:
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                headers=self._headers,
+                timeout=self._timeout,
+                transport=self._transport,
+            ) as client:
+                resp = await client.get(
+                    "/api/v1/mt5-bridge/internal/market/symbols",
+                    params={"user_id": user_id},
+                )
+        except httpx.HTTPError as exc:
+            logger.warning("mt5-bridge symbols unavailable for user %s: %s", user_id, exc)
+            return []
+        if resp.status_code != 200:
+            logger.warning(
+                "mt5-bridge symbols returned HTTP %s for user %s", resp.status_code, user_id
+            )
+            return []
+        try:
+            items = resp.json()["data"]["items"]
+            return [
+                (
+                    str(item["symbol"]),
+                    str(item["timeframe"]),
+                    int(item["count"]),
+                    _parse_iso(item["first_time"]) if item.get("first_time") else None,
+                    _parse_iso(item["last_time"]) if item.get("last_time") else None,
+                )
+                for item in items
+            ]
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.warning("mt5-bridge symbols payload invalid for user %s: %s", user_id, exc)
+            return []
+
+    async def request_candle_sync(
+        self,
+        user_id: str,
+        *,
+        symbol: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+        account_ref: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                headers=self._headers,
+                timeout=self._timeout,
+                transport=self._transport,
+            ) as client:
+                acct_resp = await client.get(
+                    "/api/v1/mt5-bridge/internal/accounts",
+                    params={"user_id": user_id},
+                )
+        except httpx.HTTPError as exc:
+            raise UpstreamUnavailable(f"mt5-bridge unavailable: {exc}") from exc
+        if acct_resp.status_code != 200:
+            raise UpstreamUnavailable(f"mt5-bridge returned HTTP {acct_resp.status_code}")
+
+        accounts = acct_resp.json().get("data", {}).get("items", [])
+        connected = [a for a in accounts if a.get("status") == "connected"]
+        if account_ref and account_ref.strip():
+            clean_ref = account_ref.strip()
+            selected = next((a for a in connected if a.get("account_ref") == clean_ref), None)
+            if selected is None:
+                raise InvalidBacktestRequest(f"Connected MT5 account {clean_ref!r} not found")
+        else:
+            if not connected:
+                raise InvalidBacktestRequest("No connected MT5 account found")
+            connected.sort(key=lambda a: str(a.get("last_heartbeat") or ""), reverse=True)
+            selected = connected[0]
+
+        target_ref = str(selected["account_ref"])
+        payload = {
+            "user_id": user_id,
+            "account_ref": target_ref,
+            "command_id": f"sync-{uuid.uuid4().hex}",
+            "deployment_id": "backtester-sync",
+            "action": "FETCH_CANDLES",
+            "symbol": symbol.strip().upper(),
+            "timeframe": timeframe.strip().upper(),
+            "start_time": start.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            "end_time": end.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            "ttl_seconds": 300,
+        }
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                headers=self._headers,
+                timeout=self._timeout,
+                transport=self._transport,
+            ) as client:
+                cmd_resp = await client.post("/api/v1/mt5-bridge/commands", json=payload)
+        except httpx.HTTPError as exc:
+            raise UpstreamUnavailable(f"mt5-bridge unavailable: {exc}") from exc
+        if cmd_resp.status_code in (400, 404, 422):
+            detail = cmd_resp.json().get("error", {}).get("message", "Invalid candle sync request")
+            raise InvalidBacktestRequest(detail)
+        if cmd_resp.status_code not in (200, 201):
+            raise UpstreamUnavailable(f"mt5-bridge returned HTTP {cmd_resp.status_code}")
+
+        cmd = cmd_resp.json()["data"]["command"]
+        return {
+            "command_id": cmd["id"],
+            "account_ref": cmd["account_ref"],
+            "status": cmd["status"],
+            "symbol": cmd["symbol"],
+            "timeframe": cmd["timeframe"],
+        }
+
+    async def get_candle_sync_status(self, user_id: str, command_id: str) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                headers=self._headers,
+                timeout=self._timeout,
+                transport=self._transport,
+            ) as client:
+                resp = await client.get(
+                    f"/api/v1/mt5-bridge/internal/commands/{command_id}",
+                    params={"user_id": user_id},
+                )
+        except httpx.HTTPError as exc:
+            raise UpstreamUnavailable(f"mt5-bridge unavailable: {exc}") from exc
+        if resp.status_code == 404:
+            raise SyncCommandNotFound(command_id)
+        if resp.status_code != 200:
+            raise UpstreamUnavailable(f"mt5-bridge returned HTTP {resp.status_code}")
+        cmd = resp.json()["data"]["command"]
+        return {
+            "command_id": cmd["id"],
+            "status": cmd["status"],
+            "message": cmd.get("message", ""),
+            "account_ref": cmd["account_ref"],
+        }

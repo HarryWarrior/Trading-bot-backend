@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from backtester_service.application.ports.gateways import (
@@ -18,6 +20,8 @@ from backtester_service.domain.metrics import compute_risk_metrics
 from backtester_service.domain.models import BacktestConfig, BacktestRun, RunStatus, SimulatedTrade
 from backtester_service.domain.reconcile import reconcile_backtest_accounting
 from backtester_service.domain.simulator import run_causal_simulation
+
+logger = logging.getLogger(__name__)
 
 _BARS_PER_YEAR_MAP = {
     "M1": 252 * 1440,
@@ -98,12 +102,111 @@ class ExecuteBacktestJob:
         market_source: MarketDataSource,
         strategies: StrategyGateway,
         clock: Clock,
+        *,
+        sync_poll_interval: float = 1.5,
+        sync_timeout_seconds: float = 45.0,
     ) -> None:
         self._runs = runs
         self._candles = candles
         self._market_source = market_source
         self._strategies = strategies
         self._clock = clock
+        self._sync_poll_interval = sync_poll_interval
+        self._sync_timeout_seconds = sync_timeout_seconds
+
+    async def _fetch_and_cache(
+        self,
+        user_id: str,
+        symbol: str,
+        timeframe: str,
+        start: datetime | None,
+        end: datetime | None,
+    ) -> None:
+        try:
+            fetched = await self._market_source.load_candles(
+                user_id,
+                symbol=symbol,
+                timeframe=timeframe,
+                start=start,
+                end=end,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Unable to refresh %s %s candles from market source for user %s: %s",
+                symbol,
+                timeframe,
+                user_id,
+                exc,
+            )
+            fetched = []
+        if fetched:
+            await self._candles.upsert_candles(user_id, symbol, timeframe, fetched)
+
+    async def _auto_sync_missing_history(
+        self,
+        user_id: str,
+        run_id: str,
+        owner: str,
+        leased: BacktestRun,
+    ) -> None:
+        assert leased.start_date is not None
+        await self._runs.update_progress(user_id, run_id, owner, 15, self._clock.now())
+        sync_end = leased.end_date or self._clock.now()
+        sync_info = None
+        if leased.start_date < sync_end:
+            try:
+                sync_info = await self._market_source.request_candle_sync(
+                    user_id,
+                    symbol=leased.symbol,
+                    timeframe=leased.timeframe,
+                    start=leased.start_date,
+                    end=sync_end,
+                )
+            except Exception as exc:
+                logger.info(
+                    "Auto-sync skipped for %s %s (user %s): %s",
+                    leased.symbol,
+                    leased.timeframe,
+                    user_id,
+                    exc,
+                )
+                sync_info = None
+
+        if sync_info and sync_info.get("command_id"):
+            terminal_statuses = {
+                "ACKED_DONE",
+                "ACKED_REJECTED",
+                "EXPIRED",
+                "AMBIGUOUS_TIMEOUT",
+            }
+            status = str(sync_info.get("status", ""))
+            elapsed = 0.0
+            try:
+                while status not in terminal_statuses and elapsed < self._sync_timeout_seconds:
+                    await asyncio.sleep(self._sync_poll_interval)
+                    elapsed += self._sync_poll_interval
+                    status_info = await self._market_source.get_candle_sync_status(
+                        user_id, str(sync_info["command_id"])
+                    )
+                    status = str(status_info.get("status", ""))
+            except Exception as exc:
+                logger.warning(
+                    "Auto-sync polling interrupted for %s %s (command %s): %s",
+                    leased.symbol,
+                    leased.timeframe,
+                    sync_info.get("command_id"),
+                    exc,
+                )
+
+        await self._runs.update_progress(user_id, run_id, owner, 30, self._clock.now())
+        if sync_info is not None:
+            await self._fetch_and_cache(
+                user_id,
+                leased.symbol,
+                leased.timeframe,
+                leased.start_date,
+                leased.end_date,
+            )
 
     async def execute(self, user_id: str, run_id: str, owner: str = "worker") -> BacktestRun:
         existing = await self._runs.get_run(user_id, run_id)
@@ -120,6 +223,13 @@ class ExecuteBacktestJob:
             return current
 
         try:
+            await self._fetch_and_cache(
+                user_id,
+                leased.symbol,
+                leased.timeframe,
+                leased.start_date,
+                leased.end_date,
+            )
             bars = await self._candles.list_candles(
                 user_id,
                 leased.symbol,
@@ -127,19 +237,17 @@ class ExecuteBacktestJob:
                 start=leased.start_date,
                 end=leased.end_date,
             )
-            if not bars:
-                fetched = await self._market_source.load_candles(
+            if leased.start_date is not None and (
+                not bars or bars[0].time > leased.start_date + timedelta(days=3)
+            ):
+                await self._auto_sync_missing_history(user_id, run_id, owner, leased)
+                bars = await self._candles.list_candles(
                     user_id,
-                    symbol=leased.symbol,
-                    timeframe=leased.timeframe,
+                    leased.symbol,
+                    leased.timeframe,
                     start=leased.start_date,
                     end=leased.end_date,
                 )
-                if fetched:
-                    await self._candles.upsert_candles(
-                        user_id, leased.symbol, leased.timeframe, fetched
-                    )
-                    bars = fetched
             if len(bars) < 2:
                 failed = await self._runs.mark_failed(
                     user_id,

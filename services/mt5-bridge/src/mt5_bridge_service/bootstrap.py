@@ -35,6 +35,7 @@ from mt5_bridge_service.application.use_cases.issue_token import IssueIngestToke
 from mt5_bridge_service.application.use_cases.list_accounts import ListAccounts
 from mt5_bridge_service.application.use_cases.list_market import (
     ListCandles,
+    ListCandleSymbols,
     ListPositions,
     ListQuotes,
 )
@@ -64,6 +65,7 @@ class Container:
     ingest_deals: IngestDeals
     ingest_market: IngestMarket
     list_candles: ListCandles
+    list_candle_symbols: ListCandleSymbols
     list_quotes: ListQuotes
     ingest_positions: IngestPositions
     list_positions: ListPositions
@@ -128,6 +130,7 @@ def build_container(
         ingest_deals=IngestDeals(journal, accounts),
         ingest_market=IngestMarket(markets, accounts, clock),
         list_candles=ListCandles(markets),
+        list_candle_symbols=ListCandleSymbols(markets),
         list_quotes=ListQuotes(markets),
         ingest_positions=IngestPositions(markets, clock),
         list_positions=ListPositions(markets),

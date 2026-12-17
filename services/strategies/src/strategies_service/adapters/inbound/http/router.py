@@ -66,6 +66,7 @@ async def list_catalog(
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
+@router.post("/", status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def create_strategy(
     body: CreateStrategyIn,
     user: CurrentUser = Depends(get_current_user),
@@ -87,6 +88,7 @@ async def create_strategy(
 
 
 @router.get("")
+@router.get("/", include_in_schema=False)
 async def list_strategies(
     params: PageParams = Depends(page_params),
     user: CurrentUser = Depends(get_current_user),

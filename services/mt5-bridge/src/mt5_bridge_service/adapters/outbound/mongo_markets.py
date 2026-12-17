@@ -192,6 +192,35 @@ class MongoMarketRepository:
         cursor = self._candles.find(query).sort("time", ASCENDING).limit(limit)
         return [self._candle_from_doc(doc) async for doc in cursor]
 
+    async def list_candle_symbols(
+        self, user_id: str
+    ) -> list[tuple[str, str, int, datetime | None, datetime | None]]:
+        pipeline = [
+            {"$match": {"user_id": user_id}},
+            {
+                "$group": {
+                    "_id": {"symbol": "$symbol", "timeframe": "$timeframe"},
+                    "count": {"$sum": 1},
+                    "first_time": {"$min": "$time"},
+                    "last_time": {"$max": "$time"},
+                }
+            },
+            {"$sort": {"_id.symbol": ASCENDING, "_id.timeframe": ASCENDING}},
+        ]
+        rows: list[tuple[str, str, int, datetime | None, datetime | None]] = []
+        async for doc in self._candles.aggregate(pipeline):
+            key = doc["_id"]
+            rows.append(
+                (
+                    key["symbol"],
+                    key["timeframe"],
+                    int(doc["count"]),
+                    doc.get("first_time"),
+                    doc.get("last_time"),
+                )
+            )
+        return rows
+
     async def list_quotes(
         self,
         user_id: str,

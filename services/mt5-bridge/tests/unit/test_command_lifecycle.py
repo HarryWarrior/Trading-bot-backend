@@ -79,3 +79,108 @@ def test_command_ack_maps_ambiguous_timeout_without_retry():
     )
     assert acked.status == CommandStatus.AMBIGUOUS_TIMEOUT
     assert acked.retcode == 10012
+
+
+def test_fetch_candles_command_creation_and_ttl_limits():
+    from mt5_bridge_service.domain.command import BrokerCommand
+
+    now = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+    start = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+    end = datetime(2026, 3, 1, 0, 0, tzinfo=UTC)
+
+    cmd = BrokerCommand.create(
+        id="c-fc-1",
+        user_id="u1",
+        account_ref="123@XMGlobal-MT5 2",
+        command_id="cmd-fc-1",
+        deployment_id="backtester-sync",
+        action=CommandAction.FETCH_CANDLES,
+        symbol="eurusd",
+        timeframe="m15",
+        start_time=start,
+        end_time=end,
+        ttl_seconds=300,
+        now=now,
+    )
+    assert cmd.action == CommandAction.FETCH_CANDLES
+    assert cmd.symbol == "EURUSD"
+    assert cmd.timeframe == "M15"
+    assert cmd.start_time == start
+    assert cmd.end_time == end
+    assert cmd.side is None
+    assert cmd.volume_lots is None
+    assert cmd.position_ticket is None
+    assert cmd.expires_at == now + timedelta(seconds=300)
+
+    # Default TTL stays 60s
+    default_cmd = BrokerCommand.create(
+        id="c-fc-2",
+        user_id="u1",
+        account_ref="123@Demo",
+        command_id="cmd-fc-2",
+        deployment_id="backtester-sync",
+        action=CommandAction.FETCH_CANDLES,
+        symbol="EURUSD",
+        timeframe="H1",
+        start_time=start,
+        end_time=end,
+        now=now,
+    )
+    assert default_cmd.expires_at == now + timedelta(seconds=60)
+
+    # TTL > 300 or <= 0 rejected
+    for bad_ttl in (0, -5, 301):
+        with pytest.raises(InvalidCommand):
+            BrokerCommand.create(
+                id="c-bad-ttl",
+                user_id="u1",
+                account_ref="123@Demo",
+                command_id="cmd-bad-ttl",
+                deployment_id="backtester-sync",
+                action=CommandAction.FETCH_CANDLES,
+                symbol="EURUSD",
+                timeframe="H1",
+                start_time=start,
+                end_time=end,
+                ttl_seconds=bad_ttl,
+                now=now,
+            )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"symbol": "  "},
+        {"timeframe": None},
+        {"timeframe": "H2"},
+        {"start_time": None},
+        {"end_time": None},
+        {"start_time": datetime(2026, 1, 1, 0, 0)},  # naive
+        {"end_time": datetime(2026, 3, 1, 0, 0)},  # naive
+        {"start_time": datetime(2026, 3, 1, 0, 0, tzinfo=UTC)},  # start == end
+        {
+            "start_time": datetime(2026, 3, 2, 0, 0, tzinfo=UTC),
+            "end_time": datetime(2026, 3, 1, 0, 0, tzinfo=UTC),
+        },
+    ],
+)
+def test_fetch_candles_validation_rejects_invalid_inputs(kwargs: dict):
+    from mt5_bridge_service.domain.command import BrokerCommand
+
+    now = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+    params = {
+        "id": "c-bad",
+        "user_id": "u1",
+        "account_ref": "123@Demo",
+        "command_id": "cmd-bad",
+        "deployment_id": "backtester-sync",
+        "action": CommandAction.FETCH_CANDLES,
+        "symbol": "EURUSD",
+        "timeframe": "M15",
+        "start_time": datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+        "end_time": datetime(2026, 3, 1, 0, 0, tzinfo=UTC),
+        "now": now,
+    }
+    params.update(kwargs)
+    with pytest.raises(InvalidCommand):
+        BrokerCommand.create(**params)

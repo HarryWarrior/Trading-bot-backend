@@ -71,6 +71,9 @@ class StubStrategyGateway:
 
 
 class StubBridgeMarketSource:
+    def __init__(self) -> None:
+        self.sync_commands: dict[str, dict[str, str]] = {}
+
     async def load_candles(
         self, user_id: str, *, symbol: str, timeframe: str, start=None, end=None
     ):
@@ -88,6 +91,55 @@ class StubBridgeMarketSource:
                 120,
             ),
         ]
+
+    async def list_available_symbols(self, user_id: str):
+        return []
+
+    async def request_candle_sync(
+        self,
+        user_id: str,
+        *,
+        symbol: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+        account_ref: str | None = None,
+    ):
+        from backtester_service.domain.errors import InvalidBacktestRequest
+
+        if user_id == "no-ea-user":
+            raise InvalidBacktestRequest("No connected MT5 account found")
+        cmd_id = f"sync-{user_id}-1"
+        ref = account_ref or "1001@Demo"
+        self.sync_commands[cmd_id] = {
+            "user_id": user_id,
+            "command_id": cmd_id,
+            "account_ref": ref,
+            "status": "PENDING",
+            "message": "",
+            "symbol": symbol,
+            "timeframe": timeframe,
+        }
+        return {
+            "command_id": cmd_id,
+            "account_ref": ref,
+            "status": "PENDING",
+            "symbol": symbol,
+            "timeframe": timeframe,
+        }
+
+    async def get_candle_sync_status(self, user_id: str, command_id: str):
+        from backtester_service.domain.errors import SyncCommandNotFound
+
+        row = self.sync_commands.get(command_id)
+        if row is None or row["user_id"] != user_id:
+            raise SyncCommandNotFound(command_id)
+        return {
+            "command_id": row["command_id"],
+            "status": row["status"],
+            "message": row["message"],
+            "account_ref": row["account_ref"],
+        }
 
 
 @pytest_asyncio.fixture
@@ -200,3 +252,48 @@ async def test_mongo_repositories_and_api_end_to_end(mongo_db):
         )
         assert bob_run.status_code == 201
         assert bob_run.json()["data"]["run"]["status"] == "completed"
+
+        # Candle sync endpoints
+        sync_res = await client.post(
+            f"{BASE}/candles/sync",
+            json={
+                "symbol": "eurusd",
+                "timeframe": "m15",
+                "start_date": "2025-12-01T00:00:00Z",
+                "end_date": "2026-03-01T00:00:00Z",
+            },
+            headers=auth("alice"),
+        )
+        assert sync_res.status_code == 202
+        sync_data = sync_res.json()["data"]
+        assert sync_data["command_id"] == "sync-alice-1"
+        assert sync_data["account_ref"] == "1001@Demo"
+        assert sync_data["status"] == "PENDING"
+        assert sync_data["symbol"] == "EURUSD"
+        assert sync_data["timeframe"] == "M15"
+
+        status_res = await client.get(
+            f"{BASE}/candles/sync/sync-alice-1",
+            headers=auth("alice"),
+        )
+        assert status_res.status_code == 200
+        assert status_res.json()["data"]["status"] == "PENDING"
+        assert status_res.json()["data"]["account_ref"] == "1001@Demo"
+
+        # Bob cannot view Alice's sync command
+        assert (
+            await client.get(f"{BASE}/candles/sync/sync-alice-1", headers=auth("bob"))
+        ).status_code == 404
+
+        # User with no connected EA receives 422
+        no_ea = await client.post(
+            f"{BASE}/candles/sync",
+            json={
+                "symbol": "EURUSD",
+                "timeframe": "M15",
+                "start_date": "2025-12-01T00:00:00Z",
+                "end_date": "2026-03-01T00:00:00Z",
+            },
+            headers=auth("no-ea-user"),
+        )
+        assert no_ea.status_code == 422

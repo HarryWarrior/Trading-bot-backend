@@ -37,3 +37,33 @@ async def test_same_account_of_two_users_stays_separate(accounts, clock):
         ("u2", "123@Broker-Demo"),
         ("u1", "456@Broker-Demo"),
     }
+
+
+async def test_poll_interval_drops_to_2s_when_pending_command_exists(accounts, commands, clock):
+    from datetime import UTC, datetime
+
+    from mt5_bridge_service.domain.command import BrokerCommand, CommandAck, CommandAction
+
+    record = RecordHeartbeat(accounts, clock, commands)
+    acct = await record.execute("u1", _hb())
+    assert acct.live_armed is False
+    assert await record.poll_interval_seconds("u1", acct) == 60
+
+    cmd = BrokerCommand.create(
+        id="cmd-1",
+        user_id="u1",
+        account_ref=acct.account_ref,
+        command_id="sync-1",
+        deployment_id="backtester-sync",
+        action=CommandAction.FETCH_CANDLES,
+        symbol="EURUSD",
+        timeframe="M15",
+        start_time=datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+        end_time=datetime(2026, 1, 2, 0, 0, tzinfo=UTC),
+        now=clock.now(),
+    )
+    await commands.enqueue_idempotent(cmd)
+    assert await record.poll_interval_seconds("u1", acct) == 2
+
+    await commands.ack_command("u1", "cmd-1", CommandAck(outcome="done"), clock.now())
+    assert await record.poll_interval_seconds("u1", acct) == 60

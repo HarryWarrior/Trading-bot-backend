@@ -13,11 +13,14 @@ from backtester_service.adapters.inbound.http.schemas import (
     BacktestRunDetailOut,
     BacktestRunSummaryOut,
     CandleSymbolOut,
+    CandleSyncStatusOut,
     CreateBacktestRunIn,
     ImportCandlesIn,
     ImportCandlesOut,
     RunEnvelope,
     SimulatedTradeOut,
+    SyncCandlesIn,
+    SyncCandlesOut,
 )
 from backtester_service.bootstrap import Container
 from backtester_service.domain.errors import DomainError
@@ -87,6 +90,51 @@ async def list_candle_symbols(
         pagination=build_pagination(params.page, params.page_size, total),
     )
     return ok(page, container.settings.version)
+
+
+@router.post("/candles/sync", status_code=202)
+async def sync_candles_from_bridge(
+    body: SyncCandlesIn,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[SyncCandlesOut]:
+    result = await container.sync_candles_from_bridge.execute(
+        user.id,
+        symbol=body.symbol,
+        timeframe=body.timeframe,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        account_ref=body.account_ref,
+    )
+    return ok(
+        SyncCandlesOut(
+            command_id=result["command_id"],
+            account_ref=result["account_ref"],
+            status=result["status"],
+            symbol=result["symbol"],
+            timeframe=result["timeframe"],
+        ),
+        container.settings.version,
+        "Candle sync queued",
+    )
+
+
+@router.get("/candles/sync/{command_id}")
+async def get_candle_sync_status(
+    command_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[CandleSyncStatusOut]:
+    result = await container.get_candle_sync_status.execute(user.id, command_id)
+    return ok(
+        CandleSyncStatusOut(
+            command_id=result["command_id"],
+            status=result["status"],
+            message=result["message"],
+            account_ref=result["account_ref"],
+        ),
+        container.settings.version,
+    )
 
 
 @router.post("/runs", status_code=202)

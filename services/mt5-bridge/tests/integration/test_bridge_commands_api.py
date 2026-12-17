@@ -325,3 +325,320 @@ def test_command_queue_enqueue_idempotency_lease_and_ack(client, clock):
     # Bob cannot inspect Alice's commands
     assert client.get(f"{BASE}/commands", headers=auth("bob")).json()["data"]["items"] == []
     assert len(client.get(f"{BASE}/commands", headers=auth("alice")).json()["data"]["items"]) == 1
+
+
+def test_internal_market_symbols_requires_service_key_and_scopes_by_user(client, markets):
+    import asyncio
+
+    from mt5_bridge_service.domain.market import MarketCandle
+
+    t0 = datetime(2026, 2, 1, 10, 0, tzinfo=UTC)
+    t1 = datetime(2026, 2, 1, 10, 15, tzinfo=UTC)
+    asyncio.run(
+        markets.upsert_candles(
+            [
+                MarketCandle(
+                    user_id="alice",
+                    account_ref="1001@Demo",
+                    symbol="GBPUSD",
+                    timeframe="H1",
+                    time=t0,
+                    open=Decimal("1.2500"),
+                    high=Decimal("1.2510"),
+                    low=Decimal("1.2490"),
+                    close=Decimal("1.2505"),
+                    tick_volume=100,
+                ),
+                MarketCandle(
+                    user_id="alice",
+                    account_ref="1001@Demo",
+                    symbol="EURUSD",
+                    timeframe="M15",
+                    time=t1,
+                    open=Decimal("1.1010"),
+                    high=Decimal("1.1020"),
+                    low=Decimal("1.1000"),
+                    close=Decimal("1.1015"),
+                    tick_volume=120,
+                ),
+                MarketCandle(
+                    user_id="alice",
+                    account_ref="1001@Demo",
+                    symbol="EURUSD",
+                    timeframe="M15",
+                    time=t0,
+                    open=Decimal("1.1000"),
+                    high=Decimal("1.1010"),
+                    low=Decimal("1.0990"),
+                    close=Decimal("1.1005"),
+                    tick_volume=110,
+                ),
+                MarketCandle(
+                    user_id="bob",
+                    account_ref="2002@Demo",
+                    symbol="USDJPY",
+                    timeframe="M5",
+                    time=t0,
+                    open=Decimal("150.00"),
+                    high=Decimal("150.10"),
+                    low=Decimal("149.90"),
+                    close=Decimal("150.05"),
+                    tick_volume=90,
+                ),
+            ]
+        )
+    )
+
+    assert (
+        client.get(f"{BASE}/internal/market/symbols", params={"user_id": "alice"}).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            f"{BASE}/internal/market/symbols",
+            params={"user_id": "alice"},
+            headers={"X-Service-Key": "wrong-key"},
+        ).status_code
+        == 403
+    )
+
+    alice_res = client.get(
+        f"{BASE}/internal/market/symbols",
+        params={"user_id": "alice"},
+        headers=service_headers(),
+    )
+    assert alice_res.status_code == 200
+    assert alice_res.json()["data"]["items"] == [
+        {
+            "symbol": "EURUSD",
+            "timeframe": "M15",
+            "count": 2,
+            "first_time": "2026-02-01T10:00:00Z",
+            "last_time": "2026-02-01T10:15:00Z",
+        },
+        {
+            "symbol": "GBPUSD",
+            "timeframe": "H1",
+            "count": 1,
+            "first_time": "2026-02-01T10:00:00Z",
+            "last_time": "2026-02-01T10:00:00Z",
+        },
+    ]
+
+    bob_res = client.get(
+        f"{BASE}/internal/market/symbols",
+        params={"user_id": "bob"},
+        headers=service_headers(),
+    )
+    assert bob_res.status_code == 200
+    assert bob_res.json()["data"]["items"] == [
+        {
+            "symbol": "USDJPY",
+            "timeframe": "M5",
+            "count": 1,
+            "first_time": "2026-02-01T10:00:00Z",
+            "last_time": "2026-02-01T10:00:00Z",
+        }
+    ]
+
+    charlie_res = client.get(
+        f"{BASE}/internal/market/symbols",
+        params={"user_id": "charlie"},
+        headers=service_headers(),
+    )
+    assert charlie_res.status_code == 200
+    assert charlie_res.json()["data"]["items"] == []
+
+
+def test_internal_market_candles_supports_limit_up_to_50000(client, markets):
+    import asyncio
+
+    from mt5_bridge_service.domain.market import MarketCandle
+
+    t0 = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+    bulk = [
+        MarketCandle(
+            user_id="alice",
+            account_ref="1001@Demo",
+            symbol="EURUSD",
+            timeframe="M1",
+            time=t0 + timedelta(minutes=i),
+            open=Decimal("1.1000"),
+            high=Decimal("1.1010"),
+            low=Decimal("1.0990"),
+            close=Decimal("1.1005"),
+            tick_volume=10,
+        )
+        for i in range(5005)
+    ]
+    asyncio.run(markets.upsert_candles(bulk))
+
+    res = client.get(
+        f"{BASE}/internal/market/candles",
+        params={"user_id": "alice", "symbol": "EURUSD", "timeframe": "M1", "limit": 50000},
+        headers=service_headers(),
+    )
+    assert res.status_code == 200
+    assert len(res.json()["data"]["items"]) == 5005
+
+
+def test_fetch_candles_command_and_internal_account_command_endpoints(client, clock):
+    token = _issue(client, "alice")
+    bob_token = _issue(client, "bob")
+
+    # Register heartbeat for account with space in server name
+    hb = client.post(
+        f"{BASE}/ingest/heartbeat",
+        json={
+            "account_login": 778899,
+            "server": "XMGlobal-MT5 2",
+            "balance": "2500.00",
+            "equity": "2500.00",
+            "trade_mode": "demo",
+            "margin_mode": "hedging",
+        },
+        headers=bearer(token),
+    )
+    assert hb.status_code == 200
+    assert hb.json()["data"]["command_poll_interval_seconds"] == 60
+
+    # Internal accounts requires service key and scopes by user_id
+    assert client.get(f"{BASE}/internal/accounts", params={"user_id": "alice"}).status_code == 403
+    accts_res = client.get(
+        f"{BASE}/internal/accounts",
+        params={"user_id": "alice"},
+        headers=service_headers(),
+    )
+    assert accts_res.status_code == 200
+    items = accts_res.json()["data"]["items"]
+    assert len(items) == 1
+    assert items[0]["account_ref"] == "778899@XMGlobal-MT5 2"
+    assert items[0]["status"] == "connected"
+    assert items[0]["trade_mode"] == "demo"
+    assert items[0]["margin_mode"] == "hedging"
+    assert items[0]["last_heartbeat"] is not None
+    assert (
+        client.get(
+            f"{BASE}/internal/accounts",
+            params={"user_id": "bob"},
+            headers=service_headers(),
+        ).json()["data"]["items"]
+        == []
+    )
+
+    # Enqueue FETCH_CANDLES command with ttl_seconds=300
+    bad_ttl = client.post(
+        f"{BASE}/commands",
+        json={
+            "user_id": "alice",
+            "account_ref": "778899@XMGlobal-MT5 2",
+            "command_id": "fc-bad-ttl",
+            "deployment_id": "backtester-sync",
+            "action": "FETCH_CANDLES",
+            "symbol": "EURUSD",
+            "timeframe": "M15",
+            "start_time": "2025-12-01T00:00:00Z",
+            "end_time": "2026-01-01T00:00:00Z",
+            "ttl_seconds": 301,
+        },
+        headers=service_headers(),
+    )
+    assert bad_ttl.status_code == 422
+
+    enq = client.post(
+        f"{BASE}/commands",
+        json={
+            "user_id": "alice",
+            "account_ref": "778899@XMGlobal-MT5 2",
+            "command_id": "fc-1",
+            "deployment_id": "backtester-sync",
+            "action": "FETCH_CANDLES",
+            "symbol": "EURUSD",
+            "timeframe": "M15",
+            "start_time": "2025-12-01T00:00:00Z",
+            "end_time": "2026-01-01T00:00:00Z",
+            "ttl_seconds": 300,
+        },
+        headers=service_headers(),
+    )
+    assert enq.status_code == 201
+    cmd_out = enq.json()["data"]["command"]
+    cmd_id = cmd_out["id"]
+    assert cmd_out["action"] == "FETCH_CANDLES"
+    assert cmd_out["timeframe"] == "M15"
+    assert cmd_out["start_time"] == "2025-12-01T00:00:00Z"
+    assert cmd_out["end_time"] == "2026-01-01T00:00:00Z"
+
+    # Heartbeat reports 2s poll interval while command is pending
+    hb2 = client.post(
+        f"{BASE}/ingest/heartbeat",
+        json={
+            "account_login": 778899,
+            "server": "XMGlobal-MT5 2",
+            "balance": "2500.00",
+            "equity": "2500.00",
+        },
+        headers=bearer(token),
+    )
+    assert hb2.json()["data"]["command_poll_interval_seconds"] == 2
+
+    # Bob cannot read Alice's command via internal endpoint
+    assert (
+        client.get(
+            f"{BASE}/internal/commands/{cmd_id}",
+            params={"user_id": "bob"},
+            headers=service_headers(),
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get(f"{BASE}/internal/commands/{cmd_id}", params={"user_id": "alice"}).status_code
+        == 403
+    )
+
+    # EA leases via GET /commands/next with spaces in server
+    nxt = client.get(
+        f"{BASE}/commands/next",
+        params={"account_login": 778899, "server": "XMGlobal-MT5 2"},
+        headers=bearer(token),
+    )
+    assert nxt.status_code == 200
+    leased = nxt.json()["data"]["command"]
+    assert leased["id"] == cmd_id
+    assert leased["status"] == "LEASED"
+    assert leased["timeframe"] == "M15"
+    assert leased["start_time"] == "2025-12-01T00:00:00Z"
+    assert leased["end_time"] == "2026-01-01T00:00:00Z"
+    # FETCH_CANDLES lease must be >= 120s
+    lease_exp = datetime.fromisoformat(leased["lease_expires_at"].replace("Z", "+00:00"))
+    assert lease_exp >= clock.now() + timedelta(seconds=120)
+
+    # Bob's EA never sees Alice's command
+    assert (
+        client.get(
+            f"{BASE}/commands/next",
+            params={"account_login": 778899, "server": "XMGlobal-MT5 2"},
+            headers=bearer(bob_token),
+        ).json()["data"]["command"]
+        is None
+    )
+
+    # EA acks completion
+    ack = client.post(
+        f"{BASE}/commands/{cmd_id}/ack",
+        json={"outcome": "done", "retcode": 0, "message": "Uploaded 420 candles"},
+        headers=bearer(token),
+    )
+    assert ack.status_code == 200
+    assert ack.json()["data"]["command"]["status"] == "ACKED_DONE"
+
+    # Internal command lookup returns updated status and message
+    get_cmd = client.get(
+        f"{BASE}/internal/commands/{cmd_id}",
+        params={"user_id": "alice"},
+        headers=service_headers(),
+    )
+    assert get_cmd.status_code == 200
+    fetched_cmd = get_cmd.json()["data"]["command"]
+    assert fetched_cmd["status"] == "ACKED_DONE"
+    assert fetched_cmd["message"] == "Uploaded 420 candles"

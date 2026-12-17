@@ -1,6 +1,6 @@
 # 002 — MT5 automatic sync via EA bridge (design)
 
-- **Status:** in-progress (design approved 2026-11-24)
+- **Status:** done (real MT5 demo EA `.ex5` verified end-to-end 2026-12-17; DST/packaging follow-up tracked in `005`)
 - **Date:** 2026-11-24
 - **Repos:** backend (this doc) · frontend counterpart: `trading-bot-frontend/specs/002-mt5-connection-ui/design.md`
 - **Services touched:** new `mt5-bridge`; `journal` (raw-deal ingest + pairing); new MQL5 EA under `services/mt5-bridge/ea/`

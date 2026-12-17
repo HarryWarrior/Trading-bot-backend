@@ -28,6 +28,7 @@ from mt5_bridge_service.adapters.inbound.http.schemas import (
     OpenPositionIn,
     QuoteIn,
 )
+from mt5_bridge_service.application.use_cases.ingest_market import MAX_CANDLES_PER_REQUEST
 from mt5_bridge_service.domain.deal import MAX_DEALS_PER_REQUEST
 
 EA_DIR = Path(__file__).resolve().parents[2] / "ea"
@@ -220,7 +221,9 @@ def test_ea_heartbeat_interval_is_60_seconds():
     source = _ea_source()
     match = re.search(r"#define\s+HEARTBEAT_SECONDS\s+(\d+)", source)
     assert match and int(match.group(1)) == 60
-    assert re.search(r"EventSetTimer\s*\(\s*HEARTBEAT_SECONDS\s*\)", source)
+    idle_match = re.search(r"#define\s+IDLE_COMMAND_POLL_SECONDS\s+(\d+)", source)
+    assert idle_match and int(idle_match.group(1)) == 5
+    assert re.search(r"EventSetTimer\s*\(\s*IDLE_COMMAND_POLL_SECONDS\s*\)", source)
 
 
 def test_ea_serializes_every_schema_field():
@@ -380,3 +383,91 @@ def test_ea_v2_safety_guards_present():
     assert "command_poll_interval_seconds" in source
     assert "ACCOUNT_MARGIN_MODE_RETAIL_HEDGING" in source
     assert "ACCOUNT_TRADE_MODE_DEMO" in source
+
+
+def test_ea_candle_backfill_input_and_batch_size_respects_bridge_cap():
+    source = _ea_source()
+    backfill_match = re.search(r"input\s+int\s+BackfillBars\s*=\s*(\d+)", source)
+    assert backfill_match, "BackfillBars input missing"
+    assert 0 <= int(backfill_match.group(1)) <= 10000
+
+    batch_match = re.search(r"#define\s+CANDLE_BATCH_SIZE\s+(\d+)", source)
+    assert batch_match, "CANDLE_BATCH_SIZE constant missing"
+    assert 0 < int(batch_match.group(1)) <= MAX_CANDLES_PER_REQUEST
+
+    assert re.search(r"bool\s+g_candles_backfilled\s*=\s*false\s*;", source)
+    functions = _ea_functions()
+    assert "g_candles_backfilled = false" in functions["ResetState"]
+    assert "ResetState()" in functions["OnInit"]
+
+
+def test_ea_candle_backfill_function_contract():
+    source = _ea_source()
+    functions = _ea_functions()
+    assert "BackfillMarketCandles" in functions
+    backfill = functions["BackfillMarketCandles"]
+    assert "g_heartbeat_ok" in backfill
+    assert "g_candles_backfilled" in backfill
+    assert "BackfillBars" in backfill
+    assert "CANDLE_BATCH_SIZE" in backfill
+    assert "CopyRates(" in backfill
+    assert "MARKET_PATH" in backfill
+    assert "SEND_UNAUTHORIZED" in backfill
+    assert "StopUnauthorized()" in backfill
+    assert "g_candles_backfilled = true" in backfill
+    assert '\\"quotes\\":[]' in source
+
+    for caller in ("Startup", "OnTimer"):
+        body = functions[caller]
+        assert "BackfillMarketCandles()" in body, caller
+        assert body.index("g_heartbeat_ok") < body.index("BackfillMarketCandles()"), caller
+
+    snapshot = functions["PushMarketSnapshot"]
+    assert "CopyRates(sym, StreamTimeframe, 1, 2, rates)" in snapshot
+    assert "SymbolInfoTick(" in snapshot
+
+
+def test_ea_url_encodes_server_and_gates_sync_from_command_polling():
+    functions = _ea_functions()
+
+    assert "UrlEncode" in functions
+    poll = functions["PollAndExecuteCommand"]
+    assert "UrlEncode(g_server)" in poll
+    assert "g_last_sync_local = 0" in functions["ResetState"]
+
+    on_timer = functions["OnTimer"]
+    assert "g_last_sync_local" in on_timer
+    assert "HEARTBEAT_SECONDS" in on_timer
+    assert on_timer.index("g_last_sync_local") < on_timer.index("PollAndExecuteCommand()")
+    assert "PollAndExecuteCommand()" in on_timer
+
+
+def test_ea_fetch_candles_is_readonly_and_trading_enforces_enable_order_execution():
+    source = _ea_source()
+    functions = _ea_functions()
+
+    assert "StringToTimeframe" in functions
+    tf_fn = functions["StringToTimeframe"]
+    for tf in ("M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN1"):
+        assert f'"{tf}"' in source, tf
+    assert "PERIOD_MN1" in tf_fn
+
+    assert "ParseUtcIsoToServer" in functions
+    assert "StructToTime" in functions["ParseUtcIsoToServer"]
+
+    assert "ExecuteFetchCandlesCommand" in functions
+    fetch_fn = functions["ExecuteFetchCandlesCommand"]
+    assert "SymbolSelect(sym, true)" in fetch_fn
+    assert "CopyRates(" in fetch_fn
+    assert "Sleep(500)" in fetch_fn
+    assert "CANDLE_BATCH_SIZE" in fetch_fn
+    assert "MARKET_PATH" in fetch_fn
+    assert "SendCommandAck" in fetch_fn
+
+    poll = functions["PollAndExecuteCommand"]
+    # FETCH_CANDLES runs before EnableOrderExecution guard
+    assert '"FETCH_CANDLES"' in source
+    assert "ExecuteFetchCandlesCommand(" in poll
+    assert "EnableOrderExecution" in poll
+    assert poll.index("ExecuteFetchCandlesCommand(") < poll.index("EnableOrderExecution")
+    assert "Order execution disabled in EA" in source

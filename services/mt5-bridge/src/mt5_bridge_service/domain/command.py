@@ -10,7 +10,10 @@ from enum import StrEnum
 from mt5_bridge_service.domain.errors import InvalidCommand, InvalidCommandAck
 
 DEFAULT_COMMAND_TTL_SECONDS = 60
+MAX_COMMAND_TTL_SECONDS = 300
 DEFAULT_LEASE_SECONDS = 15
+FETCH_CANDLES_LEASE_SECONDS = 120
+VALID_CANDLE_TIMEFRAMES = frozenset({"M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN1"})
 
 
 class CommandAction(StrEnum):
@@ -18,6 +21,7 @@ class CommandAction(StrEnum):
     CLOSE_POSITION = "CLOSE_POSITION"
     MODIFY_SL_TP = "MODIFY_SL_TP"
     FLATTEN_ALL = "FLATTEN_ALL"
+    FETCH_CANDLES = "FETCH_CANDLES"
 
 
 class CommandStatus(StrEnum):
@@ -102,6 +106,9 @@ class BrokerCommand:
     position_ticket: int | None = None
     magic: int = 3001
     comment: str = ""
+    timeframe: str | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
     status: CommandStatus = CommandStatus.PENDING
     retcode: int | None = None
     retcode_class: RetcodeClass | None = None
@@ -132,16 +139,20 @@ class BrokerCommand:
         position_ticket: int | None = None,
         magic: int = 3001,
         comment: str = "",
+        timeframe: str | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
         ttl_seconds: int = DEFAULT_COMMAND_TTL_SECONDS,
     ) -> BrokerCommand:
         _require_aware_utc(now, "now")
         clean_symbol = symbol.strip().upper()
+        clean_timeframe = timeframe.strip().upper() if timeframe is not None else None
         if not command_id.strip():
             raise InvalidCommand("command_id is required")
         if not deployment_id.strip():
             raise InvalidCommand("deployment_id is required")
-        if ttl_seconds <= 0:
-            raise InvalidCommand("ttl_seconds must be positive")
+        if ttl_seconds <= 0 or ttl_seconds > MAX_COMMAND_TTL_SECONDS:
+            raise InvalidCommand(f"ttl_seconds must be between 1 and {MAX_COMMAND_TTL_SECONDS}")
         if action != CommandAction.FLATTEN_ALL and not clean_symbol:
             raise InvalidCommand("symbol is required")
         if action == CommandAction.OPEN_MARKET:
@@ -157,6 +168,19 @@ class BrokerCommand:
                 raise InvalidCommand("MODIFY_SL_TP requires a positive position_ticket")
             if sl is None and tp is None:
                 raise InvalidCommand("MODIFY_SL_TP requires sl or tp")
+        elif action == CommandAction.FETCH_CANDLES:
+            if clean_timeframe not in VALID_CANDLE_TIMEFRAMES:
+                raise InvalidCommand(
+                    f"FETCH_CANDLES requires a valid timeframe ({', '.join(sorted(VALID_CANDLE_TIMEFRAMES))})"
+                )
+            if start_time is None or end_time is None:
+                raise InvalidCommand("FETCH_CANDLES requires start_time and end_time")
+            if start_time.tzinfo is None or start_time.utcoffset() != timedelta(0):
+                raise InvalidCommand("FETCH_CANDLES start_time must be timezone-aware UTC")
+            if end_time.tzinfo is None or end_time.utcoffset() != timedelta(0):
+                raise InvalidCommand("FETCH_CANDLES end_time must be timezone-aware UTC")
+            if start_time >= end_time:
+                raise InvalidCommand("FETCH_CANDLES requires start_time < end_time")
 
         return cls(
             id=id,
@@ -173,6 +197,9 @@ class BrokerCommand:
             position_ticket=position_ticket,
             magic=magic,
             comment=comment[:31],
+            timeframe=clean_timeframe,
+            start_time=start_time,
+            end_time=end_time,
             status=CommandStatus.PENDING,
             created_at=now,
             updated_at=now,
@@ -211,7 +238,9 @@ class BrokerCommand:
         if self.status in TERMINAL_STATUSES:
             raise InvalidCommandAck(f"Command already finalized with status {self.status}")
 
-        retcode_class = classify_retcode(ack.retcode) if ack.retcode is not None else None
+        retcode_class = (
+            classify_retcode(ack.retcode) if ack.retcode is not None and ack.retcode != 0 else None
+        )
         if ack.outcome == "ambiguous" or retcode_class == RetcodeClass.AMBIGUOUS:
             next_status = CommandStatus.AMBIGUOUS_TIMEOUT
         elif ack.outcome == "done" and retcode_class in (None, RetcodeClass.FILLED):

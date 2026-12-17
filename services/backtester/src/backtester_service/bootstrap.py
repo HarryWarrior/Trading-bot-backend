@@ -21,7 +21,12 @@ from backtester_service.application.ports.gateways import (
     StrategyGateway,
 )
 from backtester_service.application.ports.repositories import BacktestRepository, CandleRepository
-from backtester_service.application.use_cases.candles import ImportCandlesCsv, ListCandleSymbols
+from backtester_service.application.use_cases.candles import (
+    GetCandleSyncStatus,
+    ImportCandlesCsv,
+    ListCandleSymbols,
+    SyncCandlesFromBridge,
+)
 from backtester_service.application.use_cases.runs import (
     ExecuteBacktestJob,
     GetRun,
@@ -46,6 +51,8 @@ class Container:
     list_run_trades: ListRunTrades
     import_candles_csv: ImportCandlesCsv
     list_candle_symbols: ListCandleSymbols
+    sync_candles_from_bridge: SyncCandlesFromBridge
+    get_candle_sync_status: GetCandleSyncStatus
 
     async def create_indexes(self) -> None:
         for repo in (self.runs, self.candles):
@@ -97,5 +104,7 @@ def build_container(
         get_run=GetRun(runs),
         list_run_trades=ListRunTrades(runs),
         import_candles_csv=ImportCandlesCsv(candles, clock),
-        list_candle_symbols=ListCandleSymbols(candles),
+        list_candle_symbols=ListCandleSymbols(candles, market_source),
+        sync_candles_from_bridge=SyncCandlesFromBridge(market_source),
+        get_candle_sync_status=GetCandleSyncStatus(market_source),
     )

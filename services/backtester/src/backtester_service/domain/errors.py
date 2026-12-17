@@ -33,3 +33,12 @@ class UpstreamUnavailable(DomainError):
 class InvalidBacktestRequest(DomainError):
     code = "INVALID_BACKTEST_REQUEST"
     http_status = 422
+
+
+class SyncCommandNotFound(DomainError):
+    code = "NOT_FOUND"
+    http_status = 404
+
+    def __init__(self, command_id: str) -> None:
+        super().__init__(f"Candle sync command {command_id} not found")
+        self.command_id = command_id
