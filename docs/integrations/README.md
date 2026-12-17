@@ -49,6 +49,7 @@ Deep source-code teardowns of the reference repositories live in the sibling exp
 | ProsusAI/finBERT | https://github.com/ProsusAI/finBERT | Apache-2.0 | Financial BERT sentiment classifier | **Adopted candidate** for low-cost batch financial news sentiment scoring in `007` | 007 | 2026-11-25 |
 | skfolio/skfolio · dcajasn/Riskfolio-Lib · PyPortfolio/PyPortfolioOpt | https://github.com/skfolio/skfolio | BSD-3-Clause / BSD-3-Clause / MIT | Portfolio optimization (CV, CVaR/CDaR, Black-Litterman) | **Adopted candidates** for deterministic portfolio allocation in `007` | 007 | 2026-11-25 |
 | wangzhe3224/valueinvest | https://github.com/wangzhe3224/valueinvest | MIT in `pyproject.toml` (no `LICENSE` file on disk) | Agent-oriented value investing formulas | **Clean-room reference:** `BaseValuation` (`FieldRequirement`, `applicability`, `is_reliable`), `true_fcf = fcf - sbc`, `freshness.py` | 007 | 2026-11-25 |
+| RiskLabAI/RiskLabAI.py | https://github.com/RiskLabAI/RiskLabAI.py | BSD-3-Clause | Deflated Sharpe Ratio (DSR), Probabilistic Sharpe Ratio (PSR), selection-bias & purged walk-forward conventions | **Clean-room pure-Python/NumPy implementation** for `PeriodStabilityReport` (`backtester` remains `stdlib` + `numpy` only, zero `scipy`/GPL/AGPL/Commons-Clause runtime dependencies) | 010 | 2026-12-17 |
 
 ### MT5 EA bridge research summary (spec 002, task 1)
 

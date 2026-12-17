@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TypeVar
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from backtester_service.adapters.inbound.http.dependencies import get_container
@@ -17,10 +17,13 @@ from backtester_service.adapters.inbound.http.schemas import (
     CreateBacktestRunIn,
     ImportCandlesIn,
     ImportCandlesOut,
+    RunBenchmarksOut,
+    RunCostSensitivityOut,
     RunEnvelope,
     SimulatedTradeOut,
     SyncCandlesIn,
     SyncCandlesOut,
+    TradeChartContextOut,
 )
 from backtester_service.bootstrap import Container
 from backtester_service.domain.errors import DomainError
@@ -156,6 +159,14 @@ async def create_backtest_run(
         slippage_points=body.slippage_points,
         start_date=body.start_date,
         end_date=body.end_date,
+        risk_config=None if body.risk_config is None else body.risk_config.to_domain(),
+        execution_guards=(
+            None if body.execution_guards is None else body.execution_guards.to_domain()
+        ),
+        validation_config=(
+            None if body.validation_config is None else body.validation_config.to_domain()
+        ),
+        symbol_spec=None if body.symbol_spec is None else body.symbol_spec.to_domain(),
     )
     if body.run_sync:
         run = await container.execute_job.execute(user.id, run.id)
@@ -208,3 +219,42 @@ async def list_run_trades(
         pagination=build_pagination(params.page, params.page_size, total),
     )
     return ok(page, container.settings.version)
+
+
+@router.get("/runs/{run_id}/benchmarks")
+async def get_run_benchmarks(
+    run_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[RunBenchmarksOut]:
+    bundle = await container.get_run_benchmarks.execute(user.id, run_id)
+    return ok(RunBenchmarksOut.from_domain(bundle), container.settings.version)
+
+
+@router.get("/runs/{run_id}/cost-sensitivity")
+async def get_run_cost_sensitivity(
+    run_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[RunCostSensitivityOut]:
+    bundle = await container.get_run_cost_sensitivity.execute(user.id, run_id)
+    return ok(RunCostSensitivityOut.from_domain(bundle), container.settings.version)
+
+
+@router.get("/runs/{run_id}/trades/{trade_number}/context")
+async def get_trade_context(
+    run_id: str,
+    trade_number: int,
+    bars_before: int = Query(default=60, ge=1, le=120),
+    bars_after: int = Query(default=30, ge=1, le=80),
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[TradeChartContextOut]:
+    ctx = await container.get_trade_context.execute(
+        user.id,
+        run_id,
+        trade_number,
+        bars_before=bars_before,
+        bars_after=bars_after,
+    )
+    return ok(TradeChartContextOut.from_domain(ctx), container.settings.version)

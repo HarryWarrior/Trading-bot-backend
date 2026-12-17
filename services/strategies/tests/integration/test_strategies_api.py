@@ -61,7 +61,15 @@ def client():
 def test_strategies_lifecycle_and_tenant_isolation(client: TestClient):
     cat = client.get(f"{BASE}/catalog", headers=auth("alice"))
     assert cat.status_code == 200
-    assert len(cat.json()["data"]["items"]) >= 2
+    items = cat.json()["data"]["items"]
+    assert len(items) == 3
+    by_key = {item["key"]: item for item in items}
+    assert by_key["ema_atr_trend"]["market_regime"] == "trend"
+    assert by_key["ema_atr_trend"]["recommended_risk_config"]["target_rr"] == 2.0
+    assert by_key["rsi_mean_reversion"]["market_regime"] == "range"
+    assert by_key["rsi_mean_reversion"]["recommended_risk_config"]["target_rr"] == 1.5
+    assert by_key["london_ny_breakout_rr"]["market_regime"] == "session_breakout"
+    assert by_key["london_ny_breakout_rr"]["recommended_risk_config"]["target_rr"] == 2.5
 
     created = client.post(
         BASE,

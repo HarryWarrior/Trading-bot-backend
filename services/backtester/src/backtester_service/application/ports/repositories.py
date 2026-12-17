@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Protocol
 
-from backtester_service.domain.models import BacktestRun, Bar
+from backtester_service.domain.models import BacktestRun, Bar, RunAnalysisBundle, SimulatedTrade
 
 
 class BacktestRepository(Protocol):
@@ -50,3 +50,23 @@ class CandleRepository(Protocol):
     async def list_symbols(
         self, user_id: str
     ) -> list[tuple[str, str, int, datetime | None, datetime | None]]: ...
+
+
+class BacktestTradeRepository(Protocol):
+    async def replace_run_trades(
+        self, user_id: str, run_id: str, trades: list[SimulatedTrade]
+    ) -> None: ...
+
+    async def list_run_trades(self, user_id: str, run_id: str) -> list[SimulatedTrade]: ...
+
+    async def get_trade(
+        self, user_id: str, run_id: str, trade_number: int
+    ) -> SimulatedTrade | None: ...
+
+
+class BacktestBenchmarkRepository(Protocol):
+    async def save_benchmarks(
+        self, user_id: str, run_id: str, bundle: RunAnalysisBundle
+    ) -> None: ...
+
+    async def get_benchmarks(self, user_id: str, run_id: str) -> RunAnalysisBundle | None: ...

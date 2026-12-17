@@ -66,3 +66,70 @@ def test_reconcile_flags_tampered_balance():
     assert report.ok is False
     assert report.delta == Decimal("50.70")
     assert len(report.issues) >= 1
+
+
+def test_reconcile_verifies_gross_plus_swap_minus_commission():
+    trade_with_swap = SimulatedTrade(
+        trade_number=1,
+        symbol="EURUSD",
+        side="BUY",
+        volume_lots=Decimal("0.10"),
+        entry_time=T0,
+        entry_price=Decimal("1.1000"),
+        exit_time=T0 + timedelta(days=1),
+        exit_price=Decimal("1.1020"),
+        sl=None,
+        tp=None,
+        exit_reason="SIGNAL",
+        gross_pnl=Decimal("20.00"),
+        commission=Decimal("0.70"),
+        swap_usd=Decimal("-1.50"),
+        net_pnl=Decimal("17.80"),
+    )
+    report = reconcile_backtest_accounting(
+        initial_balance=Decimal("5000.00"),
+        trades=[trade_with_swap],
+        equity_curve=[
+            EquityPoint(
+                time=T0,
+                balance=Decimal("5017.80"),
+                equity=Decimal("5017.80"),
+                drawdown_pct=Decimal("0"),
+            )
+        ],
+        actual_final_balance=Decimal("5017.80"),
+    )
+    assert report.ok is True
+    assert report.delta == Decimal("0.00")
+
+    tampered_swap = SimulatedTrade(
+        trade_number=1,
+        symbol="EURUSD",
+        side="BUY",
+        volume_lots=Decimal("0.10"),
+        entry_time=T0,
+        entry_price=Decimal("1.1000"),
+        exit_time=T0 + timedelta(days=1),
+        exit_price=Decimal("1.1020"),
+        sl=None,
+        tp=None,
+        exit_reason="SIGNAL",
+        gross_pnl=Decimal("20.00"),
+        commission=Decimal("0.70"),
+        swap_usd=Decimal("-9.99"),  # inconsistent with net_pnl
+        net_pnl=Decimal("17.80"),
+    )
+    bad_report = reconcile_backtest_accounting(
+        initial_balance=Decimal("5000.00"),
+        trades=[tampered_swap],
+        equity_curve=[
+            EquityPoint(
+                time=T0,
+                balance=Decimal("5017.80"),
+                equity=Decimal("5017.80"),
+                drawdown_pct=Decimal("0"),
+            )
+        ],
+        actual_final_balance=Decimal("5017.80"),
+    )
+    assert bad_report.ok is False

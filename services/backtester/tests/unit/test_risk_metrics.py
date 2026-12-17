@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from backtester_service.domain.metrics import compute_risk_metrics
+from backtester_service.domain.metrics import compute_risk_metrics, select_representative_picks
 from backtester_service.domain.models import EquityPoint, SimulatedTrade
 
 T0 = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
@@ -87,3 +87,119 @@ def test_compute_risk_metrics_handles_zero_trades_safely():
     assert metrics.profit_factor is None
     assert metrics.sharpe_ratio == Decimal("0.00")
     assert metrics.max_drawdown_usd == Decimal("0.00")
+    assert metrics.avg_r is None
+    assert metrics.expectancy_r is None
+    assert metrics.sqn is None
+
+
+def test_r_multiple_metrics_sqn_and_representative_picks():
+    initial = Decimal("5000.00")
+    curve = [
+        EquityPoint(time=T0, balance=initial, equity=initial, drawdown_pct=Decimal("0")),
+        EquityPoint(
+            time=T0 + timedelta(days=10),
+            balance=Decimal("5150.00"),
+            equity=Decimal("5150.00"),
+            drawdown_pct=Decimal("0"),
+        ),
+    ]
+    trades = [
+        SimulatedTrade(
+            trade_number=1,
+            symbol="EURUSD",
+            side="BUY",
+            volume_lots=Decimal("0.10"),
+            entry_time=T0,
+            entry_price=Decimal("1.1000"),
+            exit_time=T0 + timedelta(hours=4),
+            exit_price=Decimal("1.1040"),
+            sl=Decimal("1.0980"),
+            tp=Decimal("1.1040"),
+            exit_reason="TP",
+            gross_pnl=Decimal("40.00"),
+            commission=Decimal("0.70"),
+            net_pnl=Decimal("39.30"),
+            r_multiple=Decimal("1.9650"),
+            swap_usd=Decimal("0.00"),
+        ),
+        SimulatedTrade(
+            trade_number=2,
+            symbol="EURUSD",
+            side="BUY",
+            volume_lots=Decimal("0.10"),
+            entry_time=T0 + timedelta(days=1),
+            entry_price=Decimal("1.1000"),
+            exit_time=T0 + timedelta(days=1, hours=4),
+            exit_price=Decimal("1.1050"),
+            sl=Decimal("1.0980"),
+            tp=Decimal("1.1050"),
+            exit_reason="TP",
+            gross_pnl=Decimal("50.00"),
+            commission=Decimal("0.70"),
+            net_pnl=Decimal("49.30"),
+            r_multiple=Decimal("2.4650"),
+            swap_usd=Decimal("0.00"),
+        ),
+        SimulatedTrade(
+            trade_number=3,
+            symbol="EURUSD",
+            side="BUY",
+            volume_lots=Decimal("0.10"),
+            entry_time=T0 + timedelta(days=2),
+            entry_price=Decimal("1.1000"),
+            exit_time=T0 + timedelta(days=2, hours=4),
+            exit_price=Decimal("1.0980"),
+            sl=Decimal("1.0980"),
+            tp=Decimal("1.1040"),
+            exit_reason="SL",
+            gross_pnl=Decimal("-20.00"),
+            commission=Decimal("0.70"),
+            net_pnl=Decimal("-20.70"),
+            r_multiple=Decimal("-1.0350"),
+            swap_usd=Decimal("0.00"),
+        ),
+        SimulatedTrade(
+            trade_number=4,
+            symbol="EURUSD",
+            side="BUY",
+            volume_lots=Decimal("0.10"),
+            entry_time=T0 + timedelta(days=3),
+            entry_price=Decimal("1.1000"),
+            exit_time=T0 + timedelta(days=3, hours=4),
+            exit_price=Decimal("1.1010"),
+            sl=Decimal("1.0980"),
+            tp=Decimal("1.1040"),
+            exit_reason="SIGNAL",
+            gross_pnl=Decimal("10.00"),
+            commission=Decimal("0.70"),
+            net_pnl=Decimal("9.30"),
+            r_multiple=Decimal("0.4650"),
+            swap_usd=Decimal("-1.00"),
+        ),
+    ]
+
+    metrics = compute_risk_metrics(
+        initial,
+        curve,
+        trades,
+        bars_per_year=252,
+        total_swap_usd=Decimal("-1.00"),
+        skipped_risk_too_small_count=2,
+        spread_blocked_count=3,
+        exposure_pct=Decimal("40.00"),
+        turnover_per_30d=Decimal("1.20"),
+    )
+    assert metrics.avg_r == Decimal("0.9650")
+    assert metrics.expectancy_r == Decimal("0.9650")
+    assert metrics.sqn is not None and metrics.sqn > Decimal("0")
+    assert metrics.total_swap_usd == Decimal("-1.00")
+    assert metrics.skipped_risk_too_small_count == 2
+    assert metrics.spread_blocked_count == 3
+    assert metrics.exposure_pct == Decimal("40.00")
+    assert metrics.turnover_per_30d == Decimal("1.20")
+
+    picks = select_representative_picks(trades)
+    # Two TP trades (#1 net 39.30, #2 net 49.30) -> lower index (0) -> trade_number 1
+    assert picks.winning_tp == 1
+    assert picks.losing_sl == 3
+    assert picks.signal_close == 4

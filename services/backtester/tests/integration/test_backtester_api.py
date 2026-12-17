@@ -297,3 +297,172 @@ async def test_mongo_repositories_and_api_end_to_end(mongo_db):
             headers=auth("no-ea-user"),
         )
         assert no_ea.status_code == 422
+
+
+async def test_spec010_benchmarks_cost_sensitivity_and_lazy_trade_context_e2e(mongo_db):
+    from backtester_service.adapters.outbound.mongo_repositories import (
+        MongoBacktestBenchmarkRepository,
+        MongoBacktestTradeRepository,
+    )
+
+    runs_repo = MongoBacktestRepository(mongo_db)
+    candles_repo = MongoCandleRepository(mongo_db)
+    trades_repo = MongoBacktestTradeRepository(mongo_db)
+    benchmarks_repo = MongoBacktestBenchmarkRepository(mongo_db)
+    await runs_repo.create_indexes()
+    await candles_repo.create_indexes()
+    await trades_repo.create_indexes()
+    await benchmarks_repo.create_indexes()
+
+    app = create_app(
+        _make_settings(),
+        runs=runs_repo,
+        candles=candles_repo,
+        trades_repo=trades_repo,
+        benchmarks_repo=benchmarks_repo,
+        strategies=StubStrategyGateway(),
+        market_source=StubBridgeMarketSource(),
+    )
+
+    t0 = datetime(2026, 2, 2, 0, 0, tzinfo=UTC)
+    bars = [
+        Bar(
+            time=t0 + timedelta(hours=i),
+            open=Decimal("1.1000") + Decimal("0.0001") * i,
+            high=Decimal("1.1008") + Decimal("0.0001") * i,
+            low=Decimal("1.0994") + Decimal("0.0001") * i,
+            close=Decimal("1.1003") + Decimal("0.0001") * i,
+            volume=100 + i,
+            spread_points=10,
+        )
+        for i in range(60)
+    ]
+    await candles_repo.upsert_candles("alice", "EURUSD", "H1", bars)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # Ceiling validation: max_spread_to_sl_ratio > 0.25 -> 422
+        bad_guard = await client.post(
+            f"{BASE}/runs",
+            json={
+                "strategy_id": "strat-1",
+                "symbol": "EURUSD",
+                "timeframe": "H1",
+                "initial_balance": "5000.00",
+                "execution_guards": {"max_spread_to_sl_ratio": 0.30},
+            },
+            headers=auth("alice"),
+        )
+        assert bad_guard.status_code == 422
+
+        # Run with Spec 010 config and run_sync=True
+        created = await client.post(
+            f"{BASE}/runs",
+            json={
+                "strategy_id": "strat-1",
+                "symbol": "EURUSD",
+                "timeframe": "H1",
+                "initial_balance": "5000.00",
+                "spread_points": 10,
+                "commission_per_lot": "7.00",
+                "slippage_points": 2,
+                "start_date": "2026-02-02T00:00:00Z",
+                "end_date": "2026-02-05T00:00:00Z",
+                "run_sync": True,
+                "risk_config": {
+                    "sl_mode": "pips",
+                    "sl_pips": 20.0,
+                    "tp_mode": "rr_multiple",
+                    "target_rr": 2.0,
+                    "sizing_mode": "risk_pct_equity",
+                    "risk_pct": 1.0,
+                    "be_trigger_r": 1.0,
+                    "be_offset_pips": 1.0,
+                },
+                "execution_guards": {
+                    "max_spread_pips": 3.0,
+                    "max_spread_to_sl_ratio": 0.20,
+                },
+                "validation_config": {
+                    "validation_mode": "is_oos_split",
+                    "oos_ratio": 0.30,
+                    "embargo_bars": 4,
+                    "benchmark_config": {"include_buy_and_hold": True, "random_trials": 50},
+                },
+            },
+            headers=auth("alice"),
+        )
+        assert created.status_code == 201, created.text
+        run_data = created.json()["data"]["run"]
+        run_id = run_data["id"]
+        assert run_data["status"] == "completed"
+        assert run_data["data_integrity_passed"] is True
+        assert run_data["validation_mode"] == "is_oos_split"
+        assert len(run_data["warnings"]) >= 1
+        assert run_data["data_integrity"]["bars_count"] == 60
+        assert run_data["representative_picks"] is not None
+        assert run_data["is_metrics"] is not None
+        assert run_data["oos_metrics"] is not None
+
+        # Verify backtest_runs doc keeps trades=[] while backtest_trades stores the trade rows
+        raw_run_doc = await mongo_db["backtest_runs"].find_one({"_id": run_id})
+        assert raw_run_doc is not None
+        assert raw_run_doc["trades"] == []
+        assert (
+            await mongo_db["backtest_trades"].count_documents(
+                {"user_id": "alice", "run_id": run_id}
+            )
+            >= 1
+        )
+
+        # Benchmarks endpoint
+        bench_resp = await client.get(f"{BASE}/runs/{run_id}/benchmarks", headers=auth("alice"))
+        assert bench_resp.status_code == 200, bench_resp.text
+        bench = bench_resp.json()["data"]
+        assert bench["run_id"] == run_id
+        assert bench["benchmark_suite"]["random_monte_carlo"]["trials"] == 50
+        assert bench["period_stability"]["validation_mode"] == "is_oos_split"
+        assert len(bench["period_stability"]["periods"]) == 2
+
+        # Cost sensitivity endpoint
+        cost_resp = await client.get(
+            f"{BASE}/runs/{run_id}/cost-sensitivity", headers=auth("alice")
+        )
+        assert cost_resp.status_code == 200, cost_resp.text
+        cost = cost_resp.json()["data"]["cost_sensitivity"]
+        assert len(cost["points"]) == 5
+
+        # Trades + lazy context endpoint
+        trades_resp = await client.get(f"{BASE}/runs/{run_id}/trades", headers=auth("alice"))
+        assert trades_resp.status_code == 200
+        first_trade = trades_resp.json()["data"]["items"][0]
+        assert "initial_sl" in first_trade
+        assert "r_multiple" in first_trade
+
+        ctx_resp = await client.get(
+            f"{BASE}/runs/{run_id}/trades/{first_trade['trade_number']}/context",
+            params={"bars_before": 15, "bars_after": 10},
+            headers=auth("alice"),
+        )
+        assert ctx_resp.status_code == 200, ctx_resp.text
+        ctx = ctx_resp.json()["data"]
+        assert len(ctx["bars"]) <= 200
+        assert ctx["trade"]["trade_number"] == first_trade["trade_number"]
+        assert ctx["window_truncated"] is False
+
+        # Cross-tenant isolation -> 404 on benchmarks, cost-sensitivity, context
+        assert (
+            await client.get(f"{BASE}/runs/{run_id}/benchmarks", headers=auth("bob"))
+        ).status_code == 404
+        assert (
+            await client.get(f"{BASE}/runs/{run_id}/cost-sensitivity", headers=auth("bob"))
+        ).status_code == 404
+        assert (
+            await client.get(
+                f"{BASE}/runs/{run_id}/trades/{first_trade['trade_number']}/context",
+                headers=auth("bob"),
+            )
+        ).status_code == 404
+        assert (
+            await client.get(f"{BASE}/runs/{run_id}/trades/9999/context", headers=auth("alice"))
+        ).status_code == 404

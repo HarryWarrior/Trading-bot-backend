@@ -26,7 +26,7 @@ design (draft) → owner approves (approved) → plan.md → execute with TDD (i
 | 007 | Long-Term Investing, Sentiment & Multi-Agent Research | draft | [design](007-long-term-investing-and-agents/design.md) | yes |
 | 008 | Isolated AI & Quant Experimentation Lab (`trading-ai-lab`) | draft | [design](008-ai-experimentation-lab/design.md) | no |
 | 009 | Observability: Structured Logging, Request Tracing & User Audit Trail | done | [design](009-observability-and-audit-trail/design.md) · [plan](009-observability-and-audit-trail/plan.md) | yes |
-| 010 | Backtest Rigor & Lazy Trade Inspector | draft | [design](010-backtest-rigor-and-trade-inspector/design.md) | yes |
+| 010 | Backtest Rigor & Lazy Trade Inspector | done | [design](010-backtest-rigor-and-trade-inspector/design.md) · [plan](010-backtest-rigor-and-trade-inspector/plan.md) | yes |
 | 011 | Contextual Help, Glossary & Interactive Tutorials | done | [design](011-contextual-help-and-tutorials/design.md) · [plan](011-contextual-help-and-tutorials/plan.md) | yes |
 | 012 | History-to-Strategy Draft Extraction, Counterfactual Replay & AI Explainer | draft | [design](012-history-strategy-draft-and-replay/design.md) | yes |
 | 013 | Hybrid AI Strategies (ML, DL, RL, GenAI) & Empirical Backtest Benchmarking | draft | [design](013-hybrid-ai-strategies-and-benchmarking/design.md) | yes |

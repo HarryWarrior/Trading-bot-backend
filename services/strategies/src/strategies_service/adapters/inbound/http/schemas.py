@@ -27,6 +27,8 @@ class TemplateOut(BaseModel):
     default_params: dict[str, Any]
     param_schema: dict[str, Any]
     supported_timeframes: list[str]
+    market_regime: str = "trend"
+    recommended_risk_config: dict[str, Any] | None = None
 
     @classmethod
     def from_domain(cls, tpl: StrategyTemplate) -> TemplateOut:
@@ -37,6 +39,10 @@ class TemplateOut(BaseModel):
             default_params=tpl.default_params,
             param_schema=tpl.param_schema,
             supported_timeframes=list(tpl.supported_timeframes),
+            market_regime=tpl.market_regime,
+            recommended_risk_config=(
+                dict(tpl.recommended_risk_config) if tpl.recommended_risk_config else None
+            ),
         )
 
 

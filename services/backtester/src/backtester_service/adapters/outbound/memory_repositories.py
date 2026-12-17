@@ -5,7 +5,13 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from backtester_service.domain.models import BacktestRun, Bar, RunStatus
+from backtester_service.domain.models import (
+    BacktestRun,
+    Bar,
+    RunAnalysisBundle,
+    RunStatus,
+    SimulatedTrade,
+)
 
 
 class InMemoryBacktestRepository:
@@ -129,3 +135,35 @@ class InMemoryCandleRepository:
         for (sym, tf), times in sorted(grouped.items()):
             rows.append((sym, tf, len(times), min(times), max(times)))
         return rows
+
+
+class InMemoryBacktestTradeRepository:
+    def __init__(self) -> None:
+        self.trades: dict[tuple[str, str], list[SimulatedTrade]] = {}
+
+    async def replace_run_trades(
+        self, user_id: str, run_id: str, trades: list[SimulatedTrade]
+    ) -> None:
+        self.trades[(user_id, run_id)] = list(trades)
+
+    async def list_run_trades(self, user_id: str, run_id: str) -> list[SimulatedTrade]:
+        return list(self.trades.get((user_id, run_id), []))
+
+    async def get_trade(
+        self, user_id: str, run_id: str, trade_number: int
+    ) -> SimulatedTrade | None:
+        for t in self.trades.get((user_id, run_id), []):
+            if t.trade_number == trade_number:
+                return t
+        return None
+
+
+class InMemoryBacktestBenchmarkRepository:
+    def __init__(self) -> None:
+        self.bundles: dict[tuple[str, str], RunAnalysisBundle] = {}
+
+    async def save_benchmarks(self, user_id: str, run_id: str, bundle: RunAnalysisBundle) -> None:
+        self.bundles[(user_id, run_id)] = bundle
+
+    async def get_benchmarks(self, user_id: str, run_id: str) -> RunAnalysisBundle | None:
+        return self.bundles.get((user_id, run_id))

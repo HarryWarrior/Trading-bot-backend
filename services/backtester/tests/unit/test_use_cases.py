@@ -982,3 +982,148 @@ async def test_execute_backtest_job_graceful_fallback_when_no_ea_connected():
     finished = await executor.execute("u1", run.id)
     assert finished.status == RunStatus.COMPLETED
     assert finished.reconciliation_ok is True
+
+
+async def test_spec010_use_cases_benchmarks_cost_sensitivity_and_trade_context():
+    from backtester_service.adapters.outbound.memory_repositories import (
+        InMemoryBacktestBenchmarkRepository,
+        InMemoryBacktestRepository,
+        InMemoryBacktestTradeRepository,
+        InMemoryCandleRepository,
+    )
+    from backtester_service.application.use_cases.runs import (
+        ExecuteBacktestJob,
+        GetRunBenchmarks,
+        GetRunCostSensitivity,
+        GetTradeContext,
+        ListRunTrades,
+        RunBacktest,
+    )
+    from backtester_service.domain.errors import BacktestTradeNotFound
+    from backtester_service.domain.models import (
+        BenchmarkConfig,
+        ExecutionGuards,
+        RiskConfig,
+        ValidationConfig,
+    )
+
+    class StubStrategies:
+        async def resolve_version(self, user_id: str, strategy_id: str, version_id: str | None):
+            return {
+                "id": version_id or "v1",
+                "strategy_id": strategy_id,
+                "template_key": "ema_atr_trend",
+                "params": {},
+            }
+
+        async def compute_signals(
+            self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+        ):
+            return [
+                CausalSignal(
+                    bar_index=i,
+                    time=b.time,
+                    desired_side="BUY" if i % 15 == 0 else None,
+                    volume_lots=Decimal("0.10"),
+                    sl_distance=Decimal("0.0020"),
+                    tp_distance=Decimal("0.0040"),
+                )
+                for i, b in enumerate(bars)
+            ]
+
+    class EmptyMarketSource:
+        async def load_candles(
+            self, user_id: str, *, symbol: str, timeframe: str, start=None, end=None
+        ):
+            return []
+
+        async def list_available_symbols(self, user_id: str):
+            return []
+
+    runs_repo = InMemoryBacktestRepository()
+    trades_repo = InMemoryBacktestTradeRepository()
+    benchmarks_repo = InMemoryBacktestBenchmarkRepository()
+    candles_repo = InMemoryCandleRepository()
+    clock = FakeClock()
+    ids = FakeIds()
+
+    t0 = datetime(2026, 2, 2, 0, 0, tzinfo=UTC)
+    bars = [
+        Bar(
+            time=t0 + timedelta(hours=i),
+            open=Decimal("1.1000") + Decimal("0.0001") * i,
+            high=Decimal("1.1006") + Decimal("0.0001") * i,
+            low=Decimal("1.0995") + Decimal("0.0001") * i,
+            close=Decimal("1.1002") + Decimal("0.0001") * i,
+            volume=100,
+            spread_points=10,
+        )
+        for i in range(80)
+    ]
+    await candles_repo.upsert_candles("u1", "EURUSD", "H1", bars)
+
+    submit = RunBacktest(runs_repo, StubStrategies(), clock, ids)
+    run = await submit.execute(
+        user_id="u1",
+        strategy_id="s1",
+        version_id=None,
+        symbol="EURUSD",
+        timeframe="H1",
+        initial_balance=Decimal("5000.00"),
+        risk_config=RiskConfig(
+            sl_mode="pips",
+            sl_pips=Decimal("20"),
+            tp_mode="rr_multiple",
+            target_rr=Decimal("2.0"),
+            sizing_mode="fixed_lots",
+            fixed_lots=Decimal("0.10"),
+        ),
+        execution_guards=ExecutionGuards(max_spread_to_sl_ratio=Decimal("0.20")),
+        validation_config=ValidationConfig(
+            validation_mode="is_oos_split",
+            oos_ratio=Decimal("0.30"),
+            embargo_bars=4,
+            benchmark_config=BenchmarkConfig(random_trials=50, random_seed_base=1000),
+        ),
+    )
+    assert len(run.warnings) == 1
+    assert "0.15" in run.warnings[0]
+
+    executor = ExecuteBacktestJob(
+        runs_repo,
+        candles_repo,
+        EmptyMarketSource(),
+        StubStrategies(),
+        clock,
+        trades_repo=trades_repo,
+        benchmarks_repo=benchmarks_repo,
+    )
+    finished = await executor.execute("u1", run.id)
+    assert finished.status == RunStatus.COMPLETED
+    assert finished.data_integrity_passed is True
+    assert finished.representative_picks is not None
+    assert finished.is_metrics is not None
+    assert finished.oos_metrics is not None
+
+    listed_trades = await ListRunTrades(runs_repo, trades_repo).execute("u1", run.id)
+    assert len(listed_trades) >= 1
+
+    bench_bundle = await GetRunBenchmarks(runs_repo, benchmarks_repo).execute("u1", run.id)
+    assert bench_bundle.benchmark_suite is not None
+    assert bench_bundle.period_stability is not None
+    assert bench_bundle.period_stability.embargo_bars == 4
+
+    cost_bundle = await GetRunCostSensitivity(runs_repo, benchmarks_repo).execute("u1", run.id)
+    assert cost_bundle.cost_sensitivity is not None
+    assert len(cost_bundle.cost_sensitivity.points) == 5
+
+    ctx = await GetTradeContext(runs_repo, trades_repo, candles_repo).execute(
+        "u1", run.id, listed_trades[0].trade_number, bars_before=20, bars_after=10
+    )
+    assert len(ctx.bars) <= 200
+    assert ctx.bars[ctx.entry_bar_index].time == listed_trades[0].entry_time
+
+    with pytest.raises(BacktestNotFound):
+        await GetRunBenchmarks(runs_repo, benchmarks_repo).execute("u2", run.id)
+    with pytest.raises(BacktestTradeNotFound):
+        await GetTradeContext(runs_repo, trades_repo, candles_repo).execute("u1", run.id, 9999)

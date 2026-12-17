@@ -1,4 +1,4 @@
-"""Backtest orchestration use cases: submit, execute with lease, list, get, trades."""
+"""Backtest orchestration use cases: submit, execute with lease, benchmarks, cost, context."""
 
 from __future__ import annotations
 
@@ -14,10 +14,37 @@ from backtester_service.application.ports.gateways import (
     MarketDataSource,
     StrategyGateway,
 )
-from backtester_service.application.ports.repositories import BacktestRepository, CandleRepository
-from backtester_service.domain.errors import BacktestNotFound, InvalidBacktestRequest
-from backtester_service.domain.metrics import compute_risk_metrics
-from backtester_service.domain.models import BacktestConfig, BacktestRun, RunStatus, SimulatedTrade
+from backtester_service.application.ports.repositories import (
+    BacktestBenchmarkRepository,
+    BacktestRepository,
+    BacktestTradeRepository,
+    CandleRepository,
+)
+from backtester_service.domain.benchmarks import (
+    compute_benchmark_suite,
+    compute_cost_sensitivity,
+    compute_period_stability,
+)
+from backtester_service.domain.context import build_trade_chart_context
+from backtester_service.domain.errors import (
+    BacktestNotFound,
+    BacktestTradeNotFound,
+    InvalidBacktestRequest,
+)
+from backtester_service.domain.integrity import OhlcvIntegrityValidator
+from backtester_service.domain.metrics import compute_risk_metrics, select_representative_picks
+from backtester_service.domain.models import (
+    BacktestConfig,
+    BacktestRun,
+    ExecutionGuards,
+    RiskConfig,
+    RunAnalysisBundle,
+    RunStatus,
+    SimulatedTrade,
+    SymbolSpecOverride,
+    TradeChartContext,
+    ValidationConfig,
+)
 from backtester_service.domain.reconcile import reconcile_backtest_accounting
 from backtester_service.domain.simulator import run_causal_simulation
 
@@ -61,6 +88,10 @@ class RunBacktest:
         slippage_points: int = 2,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
+        risk_config: RiskConfig | None = None,
+        execution_guards: ExecutionGuards | None = None,
+        validation_config: ValidationConfig | None = None,
+        symbol_spec: SymbolSpecOverride | None = None,
     ) -> BacktestRun:
         clean_symbol = symbol.strip().upper()
         clean_tf = timeframe.strip().upper()
@@ -68,6 +99,26 @@ class RunBacktest:
             raise InvalidBacktestRequest("symbol and timeframe are required")
         if initial_balance <= 0:
             raise InvalidBacktestRequest("initial_balance must be positive")
+
+        warnings: list[str] = []
+        if execution_guards is not None:
+            if execution_guards.max_spread_to_sl_ratio <= Decimal(
+                "0"
+            ) or execution_guards.max_spread_to_sl_ratio > Decimal("0.25"):
+                raise InvalidBacktestRequest("max_spread_to_sl_ratio must be > 0 and <= 0.25")
+            if execution_guards.max_spread_to_sl_ratio > Decimal("0.15"):
+                warnings.append(
+                    f"max_spread_to_sl_ratio ({execution_guards.max_spread_to_sl_ratio}) "
+                    "exceeds recommended 0.15 threshold"
+                )
+        if validation_config is not None and validation_config.missing_fill_policy not in (
+            "none",
+            "ffill",
+        ):
+            raise InvalidBacktestRequest(
+                f"Invalid missing_fill_policy {validation_config.missing_fill_policy!r}"
+            )
+
         resolved = await self._strategies.resolve_version(user_id, strategy_id, version_id)
         now = self._clock.now()
         run = BacktestRun(
@@ -89,6 +140,14 @@ class RunBacktest:
             updated_at=now,
             start_date=start_date,
             end_date=end_date,
+            risk_config=risk_config,
+            execution_guards=execution_guards,
+            validation_config=validation_config,
+            symbol_spec=symbol_spec,
+            validation_mode=(
+                validation_config.validation_mode if validation_config is not None else "single"
+            ),
+            warnings=warnings,
         )
         await self._runs.create_run(run)
         return run
@@ -103,6 +162,8 @@ class ExecuteBacktestJob:
         strategies: StrategyGateway,
         clock: Clock,
         *,
+        trades_repo: BacktestTradeRepository | None = None,
+        benchmarks_repo: BacktestBenchmarkRepository | None = None,
         sync_poll_interval: float = 1.5,
         sync_timeout_seconds: float = 45.0,
     ) -> None:
@@ -111,8 +172,11 @@ class ExecuteBacktestJob:
         self._market_source = market_source
         self._strategies = strategies
         self._clock = clock
+        self._trades_repo = trades_repo
+        self._benchmarks_repo = benchmarks_repo
         self._sync_poll_interval = sync_poll_interval
         self._sync_timeout_seconds = sync_timeout_seconds
+        self._integrity_validator = OhlcvIntegrityValidator()
 
     async def _fetch_and_cache(
         self,
@@ -258,11 +322,37 @@ class ExecuteBacktestJob:
                 assert failed is not None
                 return failed
 
+            val_cfg = leased.validation_config or ValidationConfig()
+            integrity, prepared_bars = self._integrity_validator.validate_and_prepare(
+                bars,
+                leased.timeframe,
+                missing_fill_policy=val_cfg.missing_fill_policy,
+            )
+            if not integrity.passed or len(prepared_bars) < 2:
+                if self._benchmarks_repo is not None:
+                    await self._benchmarks_repo.save_benchmarks(
+                        user_id,
+                        leased.id,
+                        RunAnalysisBundle(run_id=leased.id, data_integrity=integrity),
+                    )
+                failed = await self._runs.mark_failed(
+                    user_id,
+                    run_id,
+                    f"OHLCV integrity check failed for {leased.symbol} {leased.timeframe}",
+                    self._clock.now(),
+                )
+                assert failed is not None
+                return replace(
+                    failed,
+                    data_integrity_passed=False,
+                    data_integrity=integrity,
+                )
+
             await self._runs.update_progress(user_id, run_id, owner, 40, self._clock.now())
             signals = await self._strategies.compute_signals(
-                user_id, leased.strategy_id, leased.strategy_version_id, bars
+                user_id, leased.strategy_id, leased.strategy_version_id, prepared_bars
             )
-            await self._runs.update_progress(user_id, run_id, owner, 70, self._clock.now())
+            await self._runs.update_progress(user_id, run_id, owner, 65, self._clock.now())
 
             cfg = BacktestConfig(
                 symbol=leased.symbol,
@@ -271,8 +361,11 @@ class ExecuteBacktestJob:
                 spread_points=leased.spread_points,
                 slippage_points=leased.slippage_points,
                 commission_per_lot=leased.commission_per_lot,
+                risk_config=leased.risk_config,
+                execution_guards=leased.execution_guards,
+                symbol_spec=leased.symbol_spec,
             )
-            sim = run_causal_simulation(bars, signals, cfg)
+            sim = run_causal_simulation(prepared_bars, signals, cfg)
             report = reconcile_backtest_accounting(
                 initial_balance=leased.initial_balance,
                 trades=sim.trades,
@@ -285,7 +378,52 @@ class ExecuteBacktestJob:
                 sim.equity_curve,
                 sim.trades,
                 bars_per_year=bars_per_year,
+                total_swap_usd=sim.total_swap_usd,
+                skipped_risk_too_small_count=sim.skipped_risk_too_small_count,
+                spread_blocked_count=sim.spread_blocked_count,
+                exposure_pct=sim.exposure_pct,
             )
+            picks = select_representative_picks(sim.trades)
+            await self._runs.update_progress(user_id, run_id, owner, 80, self._clock.now())
+
+            benchmark_suite = compute_benchmark_suite(
+                bars=prepared_bars,
+                config=cfg,
+                strategy_result=sim,
+                strategy_metrics=metrics,
+                benchmark_config=val_cfg.benchmark_config,
+                bars_per_year=bars_per_year,
+            )
+            cost_sensitivity = compute_cost_sensitivity(
+                bars=prepared_bars,
+                signals=signals,
+                config=cfg,
+                multipliers=val_cfg.cost_sweep_multipliers,
+                bars_per_year=bars_per_year,
+            )
+            period_stability, is_metrics, oos_metrics = compute_period_stability(
+                bars=prepared_bars,
+                signals=signals,
+                config=cfg,
+                validation_config=val_cfg,
+                bars_per_year=bars_per_year,
+            )
+
+            if self._trades_repo is not None:
+                await self._trades_repo.replace_run_trades(user_id, leased.id, sim.trades)
+            if self._benchmarks_repo is not None:
+                await self._benchmarks_repo.save_benchmarks(
+                    user_id,
+                    leased.id,
+                    RunAnalysisBundle(
+                        run_id=leased.id,
+                        data_integrity=integrity,
+                        benchmark_suite=benchmark_suite,
+                        cost_sensitivity=cost_sensitivity,
+                        period_stability=period_stability,
+                    ),
+                )
+
             done_at = self._clock.now()
             completed = replace(
                 leased,
@@ -301,6 +439,12 @@ class ExecuteBacktestJob:
                 lease_expires_at=None,
                 completed_at=done_at,
                 updated_at=done_at,
+                validation_mode=val_cfg.validation_mode,
+                data_integrity_passed=integrity.passed,
+                data_integrity=integrity,
+                representative_picks=picks,
+                is_metrics=is_metrics,
+                oos_metrics=oos_metrics,
             )
             await self._runs.save_result(user_id, completed)
             return completed
@@ -331,11 +475,115 @@ class GetRun:
 
 
 class ListRunTrades:
-    def __init__(self, runs: BacktestRepository) -> None:
+    def __init__(
+        self,
+        runs: BacktestRepository,
+        trades_repo: BacktestTradeRepository | None = None,
+    ) -> None:
         self._runs = runs
+        self._trades_repo = trades_repo
 
     async def execute(self, user_id: str, run_id: str) -> list[SimulatedTrade]:
         run = await self._runs.get_run(user_id, run_id)
         if run is None:
             raise BacktestNotFound(run_id)
+        if self._trades_repo is not None:
+            stored = await self._trades_repo.list_run_trades(user_id, run_id)
+            if stored:
+                return stored
         return list(run.trades)
+
+
+class GetRunBenchmarks:
+    def __init__(
+        self,
+        runs: BacktestRepository,
+        benchmarks_repo: BacktestBenchmarkRepository,
+    ) -> None:
+        self._runs = runs
+        self._benchmarks_repo = benchmarks_repo
+
+    async def execute(self, user_id: str, run_id: str) -> RunAnalysisBundle:
+        run = await self._runs.get_run(user_id, run_id)
+        if run is None:
+            raise BacktestNotFound(run_id)
+        bundle = await self._benchmarks_repo.get_benchmarks(user_id, run_id)
+        if bundle is None:
+            return RunAnalysisBundle(run_id=run_id, data_integrity=run.data_integrity)
+        return bundle
+
+
+class GetRunCostSensitivity:
+    def __init__(
+        self,
+        runs: BacktestRepository,
+        benchmarks_repo: BacktestBenchmarkRepository,
+    ) -> None:
+        self._runs = runs
+        self._benchmarks_repo = benchmarks_repo
+
+    async def execute(self, user_id: str, run_id: str) -> RunAnalysisBundle:
+        run = await self._runs.get_run(user_id, run_id)
+        if run is None:
+            raise BacktestNotFound(run_id)
+        bundle = await self._benchmarks_repo.get_benchmarks(user_id, run_id)
+        if bundle is None:
+            return RunAnalysisBundle(run_id=run_id)
+        return bundle
+
+
+class GetTradeContext:
+    def __init__(
+        self,
+        runs: BacktestRepository,
+        trades_repo: BacktestTradeRepository,
+        candles: CandleRepository,
+    ) -> None:
+        self._runs = runs
+        self._trades_repo = trades_repo
+        self._candles = candles
+        self._integrity_validator = OhlcvIntegrityValidator()
+
+    async def execute(
+        self,
+        user_id: str,
+        run_id: str,
+        trade_number: int,
+        *,
+        bars_before: int = 60,
+        bars_after: int = 30,
+    ) -> TradeChartContext:
+        run = await self._runs.get_run(user_id, run_id)
+        if run is None:
+            raise BacktestNotFound(run_id)
+        trade = await self._trades_repo.get_trade(user_id, run_id, trade_number)
+        if trade is None:
+            trade = next((t for t in run.trades if t.trade_number == trade_number), None)
+        if trade is None:
+            raise BacktestTradeNotFound(run_id, trade_number)
+
+        bars = await self._candles.list_candles(
+            user_id,
+            run.symbol,
+            run.timeframe,
+            start=run.start_date,
+            end=run.end_date,
+        )
+        fill_policy = (
+            run.validation_config.missing_fill_policy
+            if run.validation_config is not None
+            else "none"
+        )
+        if bars and fill_policy == "ffill":
+            _, bars = self._integrity_validator.validate_and_prepare(
+                bars,
+                run.timeframe,
+                missing_fill_policy="ffill",
+            )
+        return build_trade_chart_context(
+            bars,
+            trade,
+            bars_before=bars_before,
+            bars_after=bars_after,
+            max_bars=200,
+        )
