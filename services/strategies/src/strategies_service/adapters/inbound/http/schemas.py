@@ -27,6 +27,8 @@ class TemplateOut(BaseModel):
     default_params: dict[str, Any]
     param_schema: dict[str, Any]
     supported_timeframes: list[str]
+    market_regime: str = "trend"
+    recommended_risk_config: dict[str, Any] | None = None
 
     @classmethod
     def from_domain(cls, tpl: StrategyTemplate) -> TemplateOut:
@@ -37,6 +39,10 @@ class TemplateOut(BaseModel):
             default_params=tpl.default_params,
             param_schema=tpl.param_schema,
             supported_timeframes=list(tpl.supported_timeframes),
+            market_regime=tpl.market_regime,
+            recommended_risk_config=(
+                dict(tpl.recommended_risk_config) if tpl.recommended_risk_config else None
+            ),
         )
 
 
@@ -50,11 +56,15 @@ class CreateStrategyIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     description: str | None = Field(default=None, max_length=400)
     notes: str | None = Field(default=None, max_length=400)
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
 
 
 class AddVersionIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     notes: str | None = Field(default=None, max_length=400)
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
 
 
 class StrategyOut(BaseModel):
@@ -88,6 +98,8 @@ class StrategyVersionOut(BaseModel):
     causality_mode: str
     notes: str | None
     created_at: datetime
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
 
     @classmethod
     def from_domain(cls, version: StrategyVersion) -> StrategyVersionOut:
@@ -100,6 +112,8 @@ class StrategyVersionOut(BaseModel):
             causality_mode=version.causality_mode,
             notes=version.notes,
             created_at=version.created_at,
+            risk_config=version.risk_config,
+            execution_guards=version.execution_guards,
         )
 
 
@@ -210,6 +224,7 @@ class InternalSignalsIn(BaseModel):
     strategy_id: str = Field(min_length=1)
     version_id: str = Field(min_length=1)
     bars: list[BarIn] = Field(min_length=1, max_length=100_000)
+    params_override: dict[str, Any] | None = None
 
 
 class CausalSignalOut(BaseModel):

@@ -8,8 +8,14 @@ from backtester_service.adapters.outbound.http_gateways import (
     BridgeCandlesSource,
     StrategiesHttpGateway,
 )
+from backtester_service.adapters.outbound.memory_repositories import (
+    InMemoryBacktestBenchmarkRepository,
+    InMemoryBacktestTradeRepository,
+)
 from backtester_service.adapters.outbound.mongo_repositories import (
+    MongoBacktestBenchmarkRepository,
     MongoBacktestRepository,
+    MongoBacktestTradeRepository,
     MongoCandleRepository,
 )
 from backtester_service.adapters.outbound.system_clock import SystemClock
@@ -20,7 +26,12 @@ from backtester_service.application.ports.gateways import (
     MarketDataSource,
     StrategyGateway,
 )
-from backtester_service.application.ports.repositories import BacktestRepository, CandleRepository
+from backtester_service.application.ports.repositories import (
+    BacktestBenchmarkRepository,
+    BacktestRepository,
+    BacktestTradeRepository,
+    CandleRepository,
+)
 from backtester_service.application.use_cases.candles import (
     GetCandleSyncStatus,
     ImportCandlesCsv,
@@ -30,9 +41,13 @@ from backtester_service.application.use_cases.candles import (
 from backtester_service.application.use_cases.runs import (
     ExecuteBacktestJob,
     GetRun,
+    GetRunBenchmarks,
+    GetRunCostSensitivity,
+    GetTradeContext,
     ListRuns,
     ListRunTrades,
     RunBacktest,
+    SetRunFavorite,
 )
 from backtester_service.settings import BacktesterSettings
 from trading_shared.mongo import create_mongo_client
@@ -44,18 +59,24 @@ class Container:
     mongo_client: AsyncIOMotorClient | None
     runs: BacktestRepository
     candles: CandleRepository
+    trades_repo: BacktestTradeRepository
+    benchmarks_repo: BacktestBenchmarkRepository
     run_backtest: RunBacktest
     execute_job: ExecuteBacktestJob
     list_runs: ListRuns
+    set_run_favorite: SetRunFavorite
     get_run: GetRun
     list_run_trades: ListRunTrades
+    get_run_benchmarks: GetRunBenchmarks
+    get_run_cost_sensitivity: GetRunCostSensitivity
+    get_trade_context: GetTradeContext
     import_candles_csv: ImportCandlesCsv
     list_candle_symbols: ListCandleSymbols
     sync_candles_from_bridge: SyncCandlesFromBridge
     get_candle_sync_status: GetCandleSyncStatus
 
     async def create_indexes(self) -> None:
-        for repo in (self.runs, self.candles):
+        for repo in (self.runs, self.candles, self.trades_repo, self.benchmarks_repo):
             create = getattr(repo, "create_indexes", None)
             if create is not None:
                 await create()
@@ -70,6 +91,8 @@ def build_container(
     *,
     runs: BacktestRepository | None = None,
     candles: CandleRepository | None = None,
+    trades_repo: BacktestTradeRepository | None = None,
+    benchmarks_repo: BacktestBenchmarkRepository | None = None,
     strategies: StrategyGateway | None = None,
     market_source: MarketDataSource | None = None,
     clock: Clock | None = None,
@@ -81,6 +104,22 @@ def build_container(
         db = client[settings.database_name]
         runs = runs or MongoBacktestRepository(db)
         candles = candles or MongoCandleRepository(db)
+        trades_repo = trades_repo or MongoBacktestTradeRepository(db)
+        benchmarks_repo = benchmarks_repo or MongoBacktestBenchmarkRepository(db)
+    else:
+        if trades_repo is None:
+            trades_repo = (
+                MongoBacktestTradeRepository(runs.db)
+                if isinstance(runs, MongoBacktestRepository)
+                else InMemoryBacktestTradeRepository()
+            )
+        if benchmarks_repo is None:
+            benchmarks_repo = (
+                MongoBacktestBenchmarkRepository(runs.db)
+                if isinstance(runs, MongoBacktestRepository)
+                else InMemoryBacktestBenchmarkRepository()
+            )
+
     strategies = strategies or StrategiesHttpGateway(
         settings.strategies_url,
         settings.ingest_service_key.get_secret_value(),
@@ -98,11 +137,25 @@ def build_container(
         mongo_client=client,
         runs=runs,
         candles=candles,
+        trades_repo=trades_repo,
+        benchmarks_repo=benchmarks_repo,
         run_backtest=RunBacktest(runs, strategies, clock, ids),
-        execute_job=ExecuteBacktestJob(runs, candles, market_source, strategies, clock),
+        execute_job=ExecuteBacktestJob(
+            runs,
+            candles,
+            market_source,
+            strategies,
+            clock,
+            trades_repo=trades_repo,
+            benchmarks_repo=benchmarks_repo,
+        ),
         list_runs=ListRuns(runs),
+        set_run_favorite=SetRunFavorite(runs),
         get_run=GetRun(runs),
-        list_run_trades=ListRunTrades(runs),
+        list_run_trades=ListRunTrades(runs, trades_repo),
+        get_run_benchmarks=GetRunBenchmarks(runs, benchmarks_repo),
+        get_run_cost_sensitivity=GetRunCostSensitivity(runs, benchmarks_repo),
+        get_trade_context=GetTradeContext(runs, trades_repo, candles),
         import_candles_csv=ImportCandlesCsv(candles, clock),
         list_candle_symbols=ListCandleSymbols(candles, market_source),
         sync_candles_from_bridge=SyncCandlesFromBridge(market_source),

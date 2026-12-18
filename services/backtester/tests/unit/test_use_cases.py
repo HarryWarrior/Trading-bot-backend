@@ -71,7 +71,12 @@ async def test_execute_backtest_job_acquires_lease_and_completes():
             }
 
         async def compute_signals(
-            self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
         ):
             return [
                 CausalSignal(
@@ -174,7 +179,12 @@ async def test_execute_backtest_job_refreshes_cached_candles_from_bridge():
             }
 
         async def compute_signals(
-            self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
         ):
             observed_bar_counts.append(len(bars))
             return [
@@ -279,7 +289,12 @@ async def test_execute_backtest_job_succeeds_with_cached_candles_when_bridge_emp
             }
 
         async def compute_signals(
-            self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
         ):
             observed_bar_counts.append(len(bars))
             return [
@@ -721,7 +736,12 @@ async def test_execute_backtest_job_auto_syncs_missing_history_when_start_date_s
             }
 
         async def compute_signals(
-            self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
         ):
             return [
                 CausalSignal(
@@ -888,7 +908,12 @@ async def test_execute_backtest_job_graceful_fallback_when_no_ea_connected():
             }
 
         async def compute_signals(
-            self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
         ):
             return [
                 CausalSignal(
@@ -982,3 +1007,312 @@ async def test_execute_backtest_job_graceful_fallback_when_no_ea_connected():
     finished = await executor.execute("u1", run.id)
     assert finished.status == RunStatus.COMPLETED
     assert finished.reconciliation_ok is True
+
+
+async def test_spec010_use_cases_benchmarks_cost_sensitivity_and_trade_context():
+    from backtester_service.adapters.outbound.memory_repositories import (
+        InMemoryBacktestBenchmarkRepository,
+        InMemoryBacktestRepository,
+        InMemoryBacktestTradeRepository,
+        InMemoryCandleRepository,
+    )
+    from backtester_service.application.use_cases.runs import (
+        ExecuteBacktestJob,
+        GetRunBenchmarks,
+        GetRunCostSensitivity,
+        GetTradeContext,
+        ListRunTrades,
+        RunBacktest,
+    )
+    from backtester_service.domain.errors import BacktestTradeNotFound
+    from backtester_service.domain.models import (
+        BenchmarkConfig,
+        ExecutionGuards,
+        RiskConfig,
+        ValidationConfig,
+    )
+
+    class StubStrategies:
+        async def resolve_version(self, user_id: str, strategy_id: str, version_id: str | None):
+            return {
+                "id": version_id or "v1",
+                "strategy_id": strategy_id,
+                "template_key": "ema_atr_trend",
+                "params": {},
+            }
+
+        async def compute_signals(
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
+        ):
+            return [
+                CausalSignal(
+                    bar_index=i,
+                    time=b.time,
+                    desired_side="BUY" if i % 15 == 0 else None,
+                    volume_lots=Decimal("0.10"),
+                    sl_distance=Decimal("0.0020"),
+                    tp_distance=Decimal("0.0040"),
+                )
+                for i, b in enumerate(bars)
+            ]
+
+    class EmptyMarketSource:
+        async def load_candles(
+            self, user_id: str, *, symbol: str, timeframe: str, start=None, end=None
+        ):
+            return []
+
+        async def list_available_symbols(self, user_id: str):
+            return []
+
+    runs_repo = InMemoryBacktestRepository()
+    trades_repo = InMemoryBacktestTradeRepository()
+    benchmarks_repo = InMemoryBacktestBenchmarkRepository()
+    candles_repo = InMemoryCandleRepository()
+    clock = FakeClock()
+    ids = FakeIds()
+
+    t0 = datetime(2026, 2, 2, 0, 0, tzinfo=UTC)
+    bars = [
+        Bar(
+            time=t0 + timedelta(hours=i),
+            open=Decimal("1.1000") + Decimal("0.0001") * i,
+            high=Decimal("1.1006") + Decimal("0.0001") * i,
+            low=Decimal("1.0995") + Decimal("0.0001") * i,
+            close=Decimal("1.1002") + Decimal("0.0001") * i,
+            volume=100,
+            spread_points=10,
+        )
+        for i in range(80)
+    ]
+    await candles_repo.upsert_candles("u1", "EURUSD", "H1", bars)
+
+    submit = RunBacktest(runs_repo, StubStrategies(), clock, ids)
+    run = await submit.execute(
+        user_id="u1",
+        strategy_id="s1",
+        version_id=None,
+        symbol="EURUSD",
+        timeframe="H1",
+        initial_balance=Decimal("5000.00"),
+        risk_config=RiskConfig(
+            sl_mode="pips",
+            sl_pips=Decimal("20"),
+            tp_mode="rr_multiple",
+            target_rr=Decimal("2.0"),
+            sizing_mode="fixed_lots",
+            fixed_lots=Decimal("0.10"),
+        ),
+        execution_guards=ExecutionGuards(max_spread_to_sl_ratio=Decimal("0.20")),
+        validation_config=ValidationConfig(
+            validation_mode="is_oos_split",
+            oos_ratio=Decimal("0.30"),
+            embargo_bars=4,
+            benchmark_config=BenchmarkConfig(random_trials=50, random_seed_base=1000),
+        ),
+    )
+    assert len(run.warnings) == 1
+    assert "0.15" in run.warnings[0]
+
+    executor = ExecuteBacktestJob(
+        runs_repo,
+        candles_repo,
+        EmptyMarketSource(),
+        StubStrategies(),
+        clock,
+        trades_repo=trades_repo,
+        benchmarks_repo=benchmarks_repo,
+    )
+    finished = await executor.execute("u1", run.id)
+    assert finished.status == RunStatus.COMPLETED
+    assert finished.data_integrity_passed is True
+    assert finished.representative_picks is not None
+    assert finished.is_metrics is not None
+    assert finished.oos_metrics is not None
+
+    listed_trades = await ListRunTrades(runs_repo, trades_repo).execute("u1", run.id)
+    assert len(listed_trades) >= 1
+
+    bench_bundle = await GetRunBenchmarks(runs_repo, benchmarks_repo).execute("u1", run.id)
+    assert bench_bundle.benchmark_suite is not None
+    assert bench_bundle.period_stability is not None
+    assert bench_bundle.period_stability.embargo_bars == 4
+
+    cost_bundle = await GetRunCostSensitivity(runs_repo, benchmarks_repo).execute("u1", run.id)
+    assert cost_bundle.cost_sensitivity is not None
+    assert len(cost_bundle.cost_sensitivity.points) == 5
+
+    ctx = await GetTradeContext(runs_repo, trades_repo, candles_repo).execute(
+        "u1", run.id, listed_trades[0].trade_number, bars_before=20, bars_after=10
+    )
+    assert len(ctx.bars) <= 200
+    assert ctx.bars[ctx.entry_bar_index].time == listed_trades[0].entry_time
+
+    with pytest.raises(BacktestNotFound):
+        await GetRunBenchmarks(runs_repo, benchmarks_repo).execute("u2", run.id)
+    with pytest.raises(BacktestTradeNotFound):
+        await GetTradeContext(runs_repo, trades_repo, candles_repo).execute("u1", run.id, 9999)
+
+
+async def test_trade_pagination_favorites_and_params_override_use_cases():
+    from backtester_service.adapters.outbound.memory_repositories import (
+        InMemoryBacktestRepository,
+        InMemoryBacktestTradeRepository,
+        InMemoryCandleRepository,
+    )
+    from backtester_service.application.use_cases.runs import (
+        ExecuteBacktestJob,
+        ListRuns,
+        ListRunTrades,
+        RunBacktest,
+        SetRunFavorite,
+    )
+    from backtester_service.domain.errors import BacktestNotFound
+    from backtester_service.domain.models import BacktestRun, RunStatus
+
+    recorded_overrides: list[dict | None] = []
+
+    class CapturingStrategies:
+        async def resolve_version(self, user_id: str, strategy_id: str, version_id: str | None):
+            return {
+                "id": version_id or "v1",
+                "strategy_id": strategy_id,
+                "template_key": "ema_atr_trend",
+                "params": {"fast_period": 10, "slow_period": 30, "atr_period": 14},
+            }
+
+        async def compute_signals(
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
+        ):
+            recorded_overrides.append(params_override)
+            return [
+                CausalSignal(
+                    bar_index=i,
+                    time=b.time,
+                    desired_side="BUY" if i % 2 == 0 else None,
+                    volume_lots=Decimal("0.10"),
+                    sl_distance=Decimal("0.0020"),
+                    tp_distance=Decimal("0.0040"),
+                )
+                for i, b in enumerate(bars)
+            ]
+
+    class EmptyMarketSource:
+        async def load_candles(
+            self, user_id: str, *, symbol: str, timeframe: str, start=None, end=None
+        ):
+            return []
+
+        async def list_available_symbols(self, user_id: str):
+            return []
+
+    runs_repo = InMemoryBacktestRepository()
+    trades_repo = InMemoryBacktestTradeRepository()
+    candles_repo = InMemoryCandleRepository()
+    clock = FakeClock()
+    ids = FakeIds()
+
+    t0 = datetime(2026, 2, 2, 0, 0, tzinfo=UTC)
+    bars = [
+        Bar(
+            time=t0 + timedelta(hours=i),
+            open=Decimal("1.1000") + Decimal("0.0001") * i,
+            high=Decimal("1.1006") + Decimal("0.0001") * i,
+            low=Decimal("1.0995") + Decimal("0.0001") * i,
+            close=Decimal("1.1002") + Decimal("0.0001") * i,
+            volume=100,
+            spread_points=10,
+        )
+        for i in range(12)
+    ]
+    await candles_repo.upsert_candles("u1", "EURUSD", "H1", bars)
+
+    submit = RunBacktest(runs_repo, CapturingStrategies(), clock, ids)
+    run1 = await submit.execute(
+        user_id="u1",
+        strategy_id="s1",
+        version_id=None,
+        symbol="EURUSD",
+        timeframe="H1",
+        initial_balance=Decimal("5000.00"),
+        params_override={"fast_period": 5},
+    )
+    assert run1.params == {"fast_period": 5, "slow_period": 30, "atr_period": 14}
+    assert run1.is_favorite is False
+
+    await submit.execute(
+        user_id="u1",
+        strategy_id="s1",
+        version_id=None,
+        symbol="EURUSD",
+        timeframe="H1",
+        initial_balance=Decimal("5000.00"),
+    )
+
+    executor = ExecuteBacktestJob(
+        runs_repo,
+        candles_repo,
+        EmptyMarketSource(),
+        CapturingStrategies(),
+        clock,
+        trades_repo=trades_repo,
+    )
+    finished = await executor.execute("u1", run1.id)
+    assert finished.status == RunStatus.COMPLETED
+    assert recorded_overrides == [{"fast_period": 5, "slow_period": 30, "atr_period": 14}]
+
+    # Pagination over backtest_trades
+    page1, total1 = await ListRunTrades(runs_repo, trades_repo).execute_page(
+        "u1", run1.id, page=1, page_size=1
+    )
+    assert total1 >= 1
+    assert len(page1) == 1
+    assert page1[0].trade_number == 1
+
+    # Legacy fallback when trades_repo is empty for a legacy run
+    legacy_run = BacktestRun(
+        id="legacy-run",
+        user_id="u1",
+        strategy_id="s1",
+        strategy_version_id="v1",
+        template_key="ema_atr_trend",
+        params={},
+        symbol="EURUSD",
+        timeframe="H1",
+        initial_balance=Decimal("5000.00"),
+        spread_points=12,
+        commission_per_lot=Decimal("7.00"),
+        slippage_points=2,
+        status=RunStatus.COMPLETED,
+        progress_pct=100,
+        created_at=clock.now(),
+        updated_at=clock.now(),
+        trades=list(finished.trades),
+    )
+    await runs_repo.create_run(legacy_run)
+    leg_page, leg_total = await ListRunTrades(runs_repo, trades_repo).execute_page(
+        "u1", "legacy-run", page=1, page_size=1
+    )
+    assert leg_total == len(finished.trades)
+    assert len(leg_page) == 1
+
+    # Favorites & cross-tenant 404
+    fav = await SetRunFavorite(runs_repo).execute("u1", run1.id, True)
+    assert fav.is_favorite is True
+    all_runs = await ListRuns(runs_repo).execute("u1")
+    fav_runs = await ListRuns(runs_repo).execute("u1", favorites_only=True)
+    assert len(all_runs) == 3
+    assert [r.id for r in fav_runs] == [run1.id]
+
+    with pytest.raises(BacktestNotFound):
+        await SetRunFavorite(runs_repo).execute("u2", run1.id, True)

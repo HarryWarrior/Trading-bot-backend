@@ -14,7 +14,12 @@ from backtester_service.application.ports.gateways import (
     MarketDataSource,
     StrategyGateway,
 )
-from backtester_service.application.ports.repositories import BacktestRepository, CandleRepository
+from backtester_service.application.ports.repositories import (
+    BacktestBenchmarkRepository,
+    BacktestRepository,
+    BacktestTradeRepository,
+    CandleRepository,
+)
 from backtester_service.bootstrap import build_container
 from backtester_service.settings import BacktesterSettings
 from trading_shared.errors import register_error_handlers
@@ -27,6 +32,8 @@ def create_app(
     *,
     runs: BacktestRepository | None = None,
     candles: CandleRepository | None = None,
+    trades_repo: BacktestTradeRepository | None = None,
+    benchmarks_repo: BacktestBenchmarkRepository | None = None,
     strategies: StrategyGateway | None = None,
     market_source: MarketDataSource | None = None,
     clock: Clock | None = None,
@@ -38,6 +45,8 @@ def create_app(
         settings,
         runs=runs,
         candles=candles,
+        trades_repo=trades_repo,
+        benchmarks_repo=benchmarks_repo,
         strategies=strategies,
         market_source=market_source,
         clock=clock,

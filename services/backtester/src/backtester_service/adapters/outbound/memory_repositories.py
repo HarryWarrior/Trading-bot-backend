@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
-from backtester_service.domain.models import BacktestRun, Bar, RunStatus
+from backtester_service.domain.models import (
+    BacktestRun,
+    Bar,
+    RunAnalysisBundle,
+    RunStatus,
+    SimulatedTrade,
+)
 
 
 class InMemoryBacktestRepository:
@@ -19,10 +25,24 @@ class InMemoryBacktestRepository:
         run = self.runs.get(run_id)
         return run if run is not None and run.user_id == user_id else None
 
-    async def list_runs(self, user_id: str) -> list[BacktestRun]:
-        mine = [r for r in self.runs.values() if r.user_id == user_id]
+    async def list_runs(self, user_id: str, *, favorites_only: bool = False) -> list[BacktestRun]:
+        mine = [
+            r
+            for r in self.runs.values()
+            if r.user_id == user_id and (not favorites_only or r.is_favorite)
+        ]
         mine.sort(key=lambda r: (r.created_at, r.id), reverse=True)
         return mine
+
+    async def set_favorite(
+        self, user_id: str, run_id: str, is_favorite: bool
+    ) -> BacktestRun | None:
+        run = await self.get_run(user_id, run_id)
+        if run is None:
+            return None
+        updated = replace(run, is_favorite=is_favorite, updated_at=datetime.now(UTC))
+        self.runs[run.id] = updated
+        return updated
 
     async def acquire_lease(
         self,
@@ -129,3 +149,42 @@ class InMemoryCandleRepository:
         for (sym, tf), times in sorted(grouped.items()):
             rows.append((sym, tf, len(times), min(times), max(times)))
         return rows
+
+
+class InMemoryBacktestTradeRepository:
+    def __init__(self) -> None:
+        self.trades: dict[tuple[str, str], list[SimulatedTrade]] = {}
+
+    async def replace_run_trades(
+        self, user_id: str, run_id: str, trades: list[SimulatedTrade]
+    ) -> None:
+        self.trades[(user_id, run_id)] = list(trades)
+
+    async def list_run_trades(self, user_id: str, run_id: str) -> list[SimulatedTrade]:
+        return list(self.trades.get((user_id, run_id), []))
+
+    async def list_run_trades_page(
+        self, user_id: str, run_id: str, *, page: int, page_size: int
+    ) -> tuple[list[SimulatedTrade], int]:
+        ordered = sorted(self.trades.get((user_id, run_id), []), key=lambda t: t.trade_number)
+        start = (page - 1) * page_size
+        return ordered[start : start + page_size], len(ordered)
+
+    async def get_trade(
+        self, user_id: str, run_id: str, trade_number: int
+    ) -> SimulatedTrade | None:
+        for t in self.trades.get((user_id, run_id), []):
+            if t.trade_number == trade_number:
+                return t
+        return None
+
+
+class InMemoryBacktestBenchmarkRepository:
+    def __init__(self) -> None:
+        self.bundles: dict[tuple[str, str], RunAnalysisBundle] = {}
+
+    async def save_benchmarks(self, user_id: str, run_id: str, bundle: RunAnalysisBundle) -> None:
+        self.bundles[(user_id, run_id)] = bundle
+
+    async def get_benchmarks(self, user_id: str, run_id: str) -> RunAnalysisBundle | None:
+        return self.bundles.get((user_id, run_id))

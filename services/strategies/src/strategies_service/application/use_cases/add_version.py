@@ -21,6 +21,8 @@ class AddStrategyVersion:
         strategy_id: str,
         params: dict[str, Any],
         notes: str | None = None,
+        risk_config: dict[str, Any] | None = None,
+        execution_guards: dict[str, Any] | None = None,
     ) -> StrategyVersion:
         strategy = await self._repository.get_strategy(user_id, strategy_id)
         if strategy is None:
@@ -39,6 +41,8 @@ class AddStrategyVersion:
             causality_mode="closed_bar",
             notes=(notes.strip() if notes else None) or None,
             created_at=self._clock.now(),
+            risk_config=dict(risk_config) if risk_config is not None else None,
+            execution_guards=dict(execution_guards) if execution_guards is not None else None,
         )
         await self._repository.add_version(user_id, version)
         return version

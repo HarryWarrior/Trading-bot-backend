@@ -42,3 +42,13 @@ class SyncCommandNotFound(DomainError):
     def __init__(self, command_id: str) -> None:
         super().__init__(f"Candle sync command {command_id} not found")
         self.command_id = command_id
+
+
+class BacktestTradeNotFound(DomainError):
+    code = "NOT_FOUND"
+    http_status = 404
+
+    def __init__(self, run_id: str, trade_number: int) -> None:
+        super().__init__(f"Trade #{trade_number} not found in backtest run {run_id}")
+        self.run_id = run_id
+        self.trade_number = trade_number

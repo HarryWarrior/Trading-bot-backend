@@ -9,6 +9,7 @@ import pytest
 
 from strategies_service.domain.catalog import (
     STRATEGY_CATALOG,
+    compute_causal_signals,
     evaluate_template,
     validate_template_params,
 )
@@ -138,3 +139,113 @@ def test_rsi_mean_reversion_triggers_on_oversold_recovery():
     assert intents[0].action == OrderAction.OPEN_MARKET
     assert intents[0].side == Side.BUY
     assert intents[0].volume_lots == Decimal("0.10")
+
+
+def test_catalog_exposes_regime_metadata_and_london_ny_breakout_rr():
+    by_key = {tpl.key: tpl for tpl in STRATEGY_CATALOG}
+    assert {"ema_atr_trend", "rsi_mean_reversion", "london_ny_breakout_rr"} <= set(by_key)
+
+    assert by_key["ema_atr_trend"].market_regime == "trend"
+    assert by_key["ema_atr_trend"].recommended_risk_config["target_rr"] == 2.0
+    assert by_key["ema_atr_trend"].recommended_risk_config["trail_mode"] == "atr"
+
+    assert by_key["rsi_mean_reversion"].market_regime == "range"
+    assert by_key["rsi_mean_reversion"].recommended_risk_config["target_rr"] == 1.5
+    assert by_key["rsi_mean_reversion"].recommended_risk_config["trail_mode"] == "none"
+
+    breakout = by_key["london_ny_breakout_rr"]
+    assert breakout.market_regime == "session_breakout"
+    assert breakout.supported_timeframes == ("M5", "M15", "M30", "H1")
+    assert breakout.recommended_risk_config["sl_mode"] == "pips"
+    assert breakout.recommended_risk_config["tp_mode"] == "rr_multiple"
+    assert breakout.recommended_risk_config["target_rr"] == 2.5
+    assert breakout.recommended_risk_config["be_trigger_r"] == 1.0
+    assert breakout.recommended_risk_config["be_offset_pips"] == 1.0
+
+    with pytest.raises(InvalidStrategyParams):
+        validate_template_params("london_ny_breakout_rr", {"box_start_utc": 7, "box_end_utc": 7})
+    with pytest.raises(InvalidStrategyParams):
+        validate_template_params(
+            "london_ny_breakout_rr", {"trade_start_utc": 10, "trade_end_utc": 10}
+        )
+
+
+def test_london_ny_breakout_rr_signals_and_strict_causality():
+    # Asian box: 00:00..06:59 UTC (high=1.1020, low=1.1000)
+    # London breakout: 08:00 UTC closes at 1.1035 (> box high) -> BUY
+    t0 = datetime(2026, 3, 2, 0, 0, tzinfo=UTC)
+    bars: list[Bar] = []
+    for hour in range(12):
+        ts = t0 + timedelta(hours=hour)
+        if hour < 7:
+            bars.append(
+                Bar(
+                    time=ts,
+                    open=Decimal("1.1010"),
+                    high=Decimal("1.1020"),
+                    low=Decimal("1.1000"),
+                    close=Decimal("1.1010"),
+                    volume=100,
+                )
+            )
+        elif hour == 7:
+            bars.append(
+                Bar(
+                    time=ts,
+                    open=Decimal("1.1010"),
+                    high=Decimal("1.1018"),
+                    low=Decimal("1.1005"),
+                    close=Decimal("1.1015"),
+                    volume=120,
+                )
+            )
+        elif hour == 8:
+            bars.append(
+                Bar(
+                    time=ts,
+                    open=Decimal("1.1015"),
+                    high=Decimal("1.1038"),
+                    low=Decimal("1.1014"),
+                    close=Decimal("1.1035"),
+                    volume=200,
+                )
+            )
+        else:
+            bars.append(
+                Bar(
+                    time=ts,
+                    open=Decimal("1.1035"),
+                    high=Decimal("1.1045"),
+                    low=Decimal("1.1025"),
+                    close=Decimal("1.1040"),
+                    volume=150,
+                )
+            )
+
+    params = validate_template_params("london_ny_breakout_rr", {})
+    full_signals = compute_causal_signals("london_ny_breakout_rr", params, bars)
+    assert len(full_signals) == len(bars)
+    assert full_signals[8].desired_side == Side.BUY
+    assert full_signals[8].sl_distance is not None and full_signals[8].tp_distance is not None
+    # Target RR is 2.5
+    ratio = full_signals[8].tp_distance / full_signals[8].sl_distance
+    assert abs(ratio - Decimal("2.5")) < Decimal("0.05")
+    # No duplicate BUY on hour 9..11 in the same session
+    assert all(full_signals[h].desired_side is None for h in range(9, 12))
+
+    # Strict causality: prefix slice bars[:k+1] produces identical signals[:k+1]
+    # even when future bars are violently mutated.
+    mutated_bars = list(bars)
+    mutated_bars[-1] = Bar(
+        time=bars[-1].time,
+        open=Decimal("1.2000"),
+        high=Decimal("1.2500"),
+        low=Decimal("1.0500"),
+        close=Decimal("1.0600"),
+        volume=999,
+    )
+    mutated_signals = compute_causal_signals("london_ny_breakout_rr", params, mutated_bars)
+    for k in range(len(bars) - 1):
+        prefix_signals = compute_causal_signals("london_ny_breakout_rr", params, bars[: k + 1])
+        assert prefix_signals == full_signals[: k + 1]
+        assert mutated_signals[k] == full_signals[k]

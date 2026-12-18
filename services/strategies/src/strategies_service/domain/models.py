@@ -115,6 +115,8 @@ class StrategyTemplate:
     default_params: dict[str, Any]
     param_schema: dict[str, Any]
     supported_timeframes: tuple[str, ...]
+    market_regime: str = "trend"
+    recommended_risk_config: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,8 @@ class StrategyVersion:
     causality_mode: Literal["closed_bar"]
     notes: str | None
     created_at: datetime
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
