@@ -271,3 +271,194 @@ def test_higher_timeframe_ema_zero_lookahead_and_truncation_parity():
     for k in range(len(bars)):
         prefix = compute_indicator_series(spec, bars[: k + 1], "M15")["value"]
         assert prefix == full[: k + 1]
+
+
+def test_swing_pivot_structure_zero_lookahead_bos_choch_and_truncation_parity():
+    t0 = datetime(2026, 3, 2, 0, 0, tzinfo=UTC)
+    # Build clear swing low -> swing high -> BOS up -> CHoCH down
+    prices = [
+        ("1.1050", "1.1060", "1.1040", "1.1050"),
+        ("1.1040", "1.1050", "1.1030", "1.1040"),
+        ("1.1030", "1.1040", "1.1020", "1.1030"),
+        ("1.1020", "1.1025", "1.1000", "1.1010"),  # idx 3: swing low 1.1000
+        ("1.1015", "1.1035", "1.1010", "1.1030"),
+        ("1.1030", "1.1045", "1.1020", "1.1040"),
+        ("1.1040", "1.1060", "1.1035", "1.1055"),
+        ("1.1055", "1.1080", "1.1050", "1.1070"),  # idx 7: swing high 1.1080
+        ("1.1070", "1.1072", "1.1045", "1.1050"),
+        ("1.1050", "1.1060", "1.1040", "1.1045"),  # idx 9: confirms swing high at idx 7 (lag=2)
+        ("1.1045", "1.1095", "1.1042", "1.1090"),  # idx 10: closes > 1.1080 -> BOS up (trend=+1)
+        (
+            "1.1090",
+            "1.1092",
+            "1.0990",
+            "1.0995",
+        ),  # idx 11: closes < 1.1000 -> CHoCH down (trend=-1)
+    ]
+    bars = [
+        Bar(
+            time=t0 + timedelta(minutes=15 * i),
+            open=Decimal(o),
+            high=Decimal(h),
+            low=Decimal(lo),
+            close=Decimal(c),
+            volume=100,
+        )
+        for i, (o, h, lo, c) in enumerate(prices)
+    ]
+    spec = IndicatorSpec(
+        id="swing",
+        type="SwingPivotStructure",
+        params={"left_bars": 3, "right_lag": 2},
+    )
+    full = compute_indicator_series(spec, bars, "M15")
+
+    # Swing high 1.1080 at idx 7 must NOT be visible before idx 9 (7 + right_lag=2)
+    assert full["last_swing_high"][8] is None
+    assert full["last_swing_high"][9] == pytest.approx(1.1080)
+    assert full["bos_confirmed"][10] == 1.0
+    assert full["trend_state"][10] == 1.0
+    assert full["choch_confirmed"][11] == 1.0
+    assert full["trend_state"][11] == -1.0
+
+    for k in range(len(bars)):
+        prefix = compute_indicator_series(spec, bars[: k + 1], "M15")
+        assert prefix == {key: vals[: k + 1] for key, vals in full.items()}
+
+
+def test_fair_value_gap_persistence_mitigation_and_truncation_parity():
+    t0 = datetime(2026, 3, 2, 0, 0, tzinfo=UTC)
+    # 6 warm bars + strong bullish displacement at idx 7 creating bull FVG: high[6]=1.1010, low[8]=1.1035
+    bars: list[Bar] = []
+    for i in range(6):
+        bars.append(
+            Bar(
+                time=t0 + timedelta(minutes=15 * i),
+                open=Decimal("1.1000"),
+                high=Decimal("1.1008"),
+                low=Decimal("1.0998"),
+                close=Decimal("1.1004"),
+                volume=100,
+            )
+        )
+    # k-2 (idx 6)
+    bars.append(
+        Bar(
+            time=t0 + timedelta(minutes=15 * 6),
+            open=Decimal("1.1004"),
+            high=Decimal("1.1010"),
+            low=Decimal("1.1000"),
+            close=Decimal("1.1008"),
+            volume=100,
+        )
+    )
+    # k-1 (idx 7): large bullish body >= 0.75 * ATR
+    bars.append(
+        Bar(
+            time=t0 + timedelta(minutes=15 * 7),
+            open=Decimal("1.1008"),
+            high=Decimal("1.1045"),
+            low=Decimal("1.1007"),
+            close=Decimal("1.1040"),
+            volume=300,
+        )
+    )
+    # k (idx 8): low[8] = 1.1035 > high[6] = 1.1010 -> bull FVG [1.1010, 1.1035]
+    bars.append(
+        Bar(
+            time=t0 + timedelta(minutes=15 * 8),
+            open=Decimal("1.1040"),
+            high=Decimal("1.1050"),
+            low=Decimal("1.1035"),
+            close=Decimal("1.1045"),
+            volume=150,
+        )
+    )
+    # idx 9: holds inside FVG without breaking bull_bottom -> still active
+    bars.append(
+        Bar(
+            time=t0 + timedelta(minutes=15 * 9),
+            open=Decimal("1.1045"),
+            high=Decimal("1.1045"),
+            low=Decimal("1.1020"),
+            close=Decimal("1.1030"),
+            volume=150,
+        )
+    )
+    # idx 10: closes below bull_bottom (1.1010) -> mitigated / invalidated
+    bars.append(
+        Bar(
+            time=t0 + timedelta(minutes=15 * 10),
+            open=Decimal("1.1030"),
+            high=Decimal("1.1030"),
+            low=Decimal("1.0990"),
+            close=Decimal("1.0995"),
+            volume=200,
+        )
+    )
+
+    spec = IndicatorSpec(
+        id="fvg",
+        type="FairValueGap",
+        params={"min_body_atr": 0.5, "max_age_bars": 20, "atr_period": 5},
+    )
+    full = compute_indicator_series(spec, bars, "M15")
+    assert full["bull_active"][7] == 0.0
+    assert full["bull_active"][8] == 1.0
+    assert full["bull_bottom"][8] == pytest.approx(1.1010)
+    assert full["bull_top"][8] == pytest.approx(1.1035)
+    assert full["bull_mid"][8] == pytest.approx(1.10225)
+    assert full["bull_active"][9] == 1.0
+    assert full["bull_active"][10] == 0.0
+    assert full["bull_top"][10] is None
+
+    for k in range(len(bars)):
+        prefix = compute_indicator_series(spec, bars[: k + 1], "M15")
+        assert prefix == {key: vals[: k + 1] for key, vals in full.items()}
+
+
+def test_session_vwap_and_atr_percentile_regime_causality():
+    t0 = datetime(2026, 3, 2, 23, 0, tzinfo=UTC)
+    bars: list[Bar] = []
+    for i in range(40):
+        px = Decimal("1.1000") + Decimal("0.0005") * (i % 6)
+        spread_w = Decimal("0.0003") if i < 35 else Decimal("0.0030")
+        bars.append(
+            Bar(
+                time=t0 + timedelta(minutes=15 * i),
+                open=px,
+                high=px + spread_w,
+                low=px - spread_w,
+                close=px + Decimal("0.0001"),
+                volume=0 if i == 0 else 100 + i,
+            )
+        )
+
+    vwap_spec = IndicatorSpec(id="vwap", type="SessionVWAP", params={"session_start_utc": 0})
+    vwap_full = compute_indicator_series(vwap_spec, bars, "M15")
+    # Bar 0 (23:00 UTC) and Bar 4 (00:00 UTC new session): vwap resets cleanly at 00:00 UTC
+    assert vwap_full["vwap"][0] is not None
+    tp_bar4 = float(bars[4].high + bars[4].low + bars[4].close) / 3.0
+    assert vwap_full["vwap"][4] == pytest.approx(tp_bar4)
+    assert vwap_full["upper_1sd"][5] >= vwap_full["vwap"][5] >= vwap_full["lower_1sd"][5]
+
+    vol_spec = IndicatorSpec(
+        id="vol",
+        type="AtrPercentileRegime",
+        params={"atr_period": 5, "rank_window": 20},
+    )
+    vol_full = compute_indicator_series(vol_spec, bars, "M15")
+    # atr_period(5) first non-none at idx 4; rank_window(20) ready at idx 23 (24 bars = 5+20-1)
+    assert vol_full["percentile"][22] is None
+    assert vol_full["percentile"][23] is not None
+    # High-volatility spike at end reaches top percentile
+    assert vol_full["percentile"][-1] == pytest.approx(100.0)
+    assert vol_full["atr_ratio"][-1] > 1.5
+
+    for k in range(len(bars)):
+        assert compute_indicator_series(vwap_spec, bars[: k + 1], "M15") == {
+            key: vals[: k + 1] for key, vals in vwap_full.items()
+        }
+        assert compute_indicator_series(vol_spec, bars[: k + 1], "M15") == {
+            key: vals[: k + 1] for key, vals in vol_full.items()
+        }

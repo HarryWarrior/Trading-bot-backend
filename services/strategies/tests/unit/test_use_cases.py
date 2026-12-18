@@ -16,6 +16,9 @@ from strategies_service.application.use_cases.check_promotion_readiness import (
 )
 from strategies_service.application.use_cases.create_strategy import CreateStrategy
 from strategies_service.application.use_cases.evaluate_version import EvaluateVersion
+from strategies_service.application.use_cases.export_strategy_version import (
+    ExportStrategyVersion,
+)
 from strategies_service.application.use_cases.get_builder_catalog import GetBuilderCatalog
 from strategies_service.application.use_cases.get_strategy import GetStrategy
 from strategies_service.application.use_cases.list_catalog import ListCatalog
@@ -236,9 +239,9 @@ async def test_custom_dsl_builder_validate_create_version_evaluate_and_promotion
     ids = SeqIds()
 
     catalog = GetBuilderCatalog().execute()
-    assert len(catalog["indicators"]) == 10
+    assert len(catalog["indicators"]) == 14
     assert len(catalog["operators"]) == 10
-    assert len(catalog["blueprints"]) == 5
+    assert len(catalog["blueprints"]) == 7
 
     bp = get_blueprint("ema_pullback_rsi")
     val_res = ValidateDsl().execute(
@@ -407,3 +410,32 @@ async def test_custom_dsl_builder_validate_create_version_evaluate_and_promotion
         check_map = {c.key: c.passed for c in result.checks}
         assert check_map[expected_key] is False
         assert len(result.blocking_reasons) >= 1
+
+    # Export custom_dsl version and verify cross-tenant 404 + template export
+    exp_dsl = await ExportStrategyVersion(repo, clock).execute(
+        "user-a", strategy_id=strat.id, version_id=v2.id
+    )
+    assert exp_dsl.export_schema_version == 1
+    assert exp_dsl.definition is not None
+    assert exp_dsl.definition_sha256 == v2.definition_sha256
+    assert exp_dsl.rule_summary_en
+    assert exp_dsl.rule_summary_es
+
+    with pytest.raises(StrategyNotFound):
+        await ExportStrategyVersion(repo, clock).execute(
+            "user-b", strategy_id=strat.id, version_id=v2.id
+        )
+
+    tmpl_s, tmpl_v1 = await CreateStrategy(repo, clock, ids).execute(
+        "user-a",
+        name="Template Export Test",
+        template_key="ema_atr_trend",
+        params={"fast_period": 20, "slow_period": 50, "atr_period": 14},
+    )
+    exp_tmpl = await ExportStrategyVersion(repo, clock).execute(
+        "user-a", strategy_id=tmpl_s.id, version_id=tmpl_v1.id
+    )
+    assert exp_tmpl.kind == "template"
+    assert exp_tmpl.template_key == "ema_atr_trend"
+    assert exp_tmpl.definition is None
+    assert "ema_atr_trend" in exp_tmpl.rule_summary_en

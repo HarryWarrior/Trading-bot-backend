@@ -40,8 +40,8 @@ def _mk_bars(closes: list[str], *, step_minutes: int = 15, start_hour: int = 8) 
     return out
 
 
-def test_all_5_starter_blueprints_validate_and_catalog_complete():
-    assert len(STARTER_BLUEPRINTS) == 5
+def test_all_7_starter_blueprints_validate_and_catalog_complete():
+    assert len(STARTER_BLUEPRINTS) == 7
     keys = [b.key for b in STARTER_BLUEPRINTS]
     assert keys == [
         "ema_pullback_rsi",
@@ -49,8 +49,10 @@ def test_all_5_starter_blueprints_validate_and_catalog_complete():
         "bb_adx_mean_reversion",
         "mtf_ema_bias_entry",
         "session_sweep_reversal",
+        "smc_bos_fvg_pullback",
+        "vwap_adx_exhaustion_reversion",
     ]
-    assert len(BUILDER_INDICATOR_CATALOG) == 10
+    assert len(BUILDER_INDICATOR_CATALOG) == 14
     assert len(BUILDER_OPERATOR_CATALOG) == 10
     assert all(item.help_topic_id for item in BUILDER_INDICATOR_CATALOG)
     assert all(item.help_topic_id for item in BUILDER_OPERATOR_CATALOG)
@@ -67,6 +69,8 @@ def test_all_5_starter_blueprints_validate_and_catalog_complete():
         assert res.definition_sha256 is not None
 
     assert get_blueprint("ema_pullback_rsi").recommended_timeframe == "M15"
+    assert get_blueprint("smc_bos_fvg_pullback").recommended_timeframe == "M15"
+    assert get_blueprint("vwap_adx_exhaustion_reversion").recommended_timeframe == "M15"
 
 
 def test_evaluator_warmup_gate_and_truncation_parity():

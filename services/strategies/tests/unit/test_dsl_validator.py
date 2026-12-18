@@ -443,3 +443,112 @@ def test_warmup_bars_formulas_and_warnings():
         },
     )
     assert validator.validate(raw_box).warmup_bars == 192
+
+
+def test_validator_v2_indicators_warmup_and_session_vwap_d1_rejection():
+    validator = StrategyAstValidator()
+
+    raw_v2 = _base_definition(
+        base_timeframe="M15",
+        indicators=[
+            {
+                "id": "swing",
+                "type": "SwingPivotStructure",
+                "params": {"left_bars": 6, "right_lag": 4},
+            },
+            {
+                "id": "fvg",
+                "type": "FairValueGap",
+                "params": {"min_body_atr": 0.75, "max_age_bars": 30, "atr_period": 14},
+            },
+            {
+                "id": "vwap",
+                "type": "SessionVWAP",
+                "params": {"session_start_utc": 0},
+            },
+            {
+                "id": "vol",
+                "type": "AtrPercentileRegime",
+                "params": {"atr_period": 14, "rank_window": 100},
+            },
+        ],
+        rules={
+            "long_entry": {
+                "op": "AND",
+                "children": [
+                    {
+                        "op": "GT",
+                        "left": {
+                            "kind": "indicator",
+                            "indicator_id": "swing",
+                            "output": "bos_confirmed",
+                            "offset": 0,
+                        },
+                        "right": {"kind": "constant", "value": 0},
+                    },
+                    {
+                        "op": "GT",
+                        "left": {
+                            "kind": "indicator",
+                            "indicator_id": "fvg",
+                            "output": "bull_active",
+                            "offset": 0,
+                        },
+                        "right": {"kind": "constant", "value": 0},
+                    },
+                    {
+                        "op": "PRICE_RELATION",
+                        "price_field": "close",
+                        "price_offset": 0,
+                        "comparator": "GT",
+                        "target": {
+                            "kind": "indicator",
+                            "indicator_id": "vwap",
+                            "output": "vwap",
+                            "offset": 0,
+                        },
+                    },
+                    {
+                        "op": "BETWEEN",
+                        "target": {
+                            "kind": "indicator",
+                            "indicator_id": "vol",
+                            "output": "percentile",
+                            "offset": 0,
+                        },
+                        "min": {"kind": "constant", "value": 20},
+                        "max": {"kind": "constant", "value": 80},
+                    },
+                ],
+            },
+            "short_entry": None,
+        },
+    )
+    res = validator.validate(raw_v2)
+    assert res.valid is True, res.errors
+    # max(swing=11, fvg=15, vwap=96, vol=114) = 114
+    assert res.warmup_bars == 114
+
+    # SessionVWAP rejected on D1 base_timeframe
+    raw_d1 = _base_definition(
+        base_timeframe="D1",
+        indicators=[{"id": "vwap", "type": "SessionVWAP", "params": {"session_start_utc": 0}}],
+        rules={
+            "long_entry": {
+                "op": "PRICE_RELATION",
+                "price_field": "close",
+                "price_offset": 0,
+                "comparator": "GT",
+                "target": {
+                    "kind": "indicator",
+                    "indicator_id": "vwap",
+                    "output": "vwap",
+                    "offset": 0,
+                },
+            },
+            "short_entry": None,
+        },
+    )
+    res_d1 = validator.validate(raw_d1)
+    assert res_d1.valid is False
+    assert any(e.code == "INVALID_TIMEFRAME_FOR_SESSION_VWAP" for e in res_d1.errors)

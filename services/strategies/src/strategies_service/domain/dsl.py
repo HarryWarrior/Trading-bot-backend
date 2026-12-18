@@ -35,6 +35,25 @@ INDICATOR_OUTPUTS: dict[str, tuple[str, ...]] = {
     "MACD": ("line", "signal", "hist"),
     "SessionRangeBox": ("high", "low", "midpoint", "is_ready"),
     "HigherTimeframeEMA": ("value",),
+    "SwingPivotStructure": (
+        "last_swing_high",
+        "last_swing_low",
+        "trend_state",
+        "bos_confirmed",
+        "choch_confirmed",
+    ),
+    "FairValueGap": (
+        "bull_top",
+        "bull_mid",
+        "bull_bottom",
+        "bull_active",
+        "bear_top",
+        "bear_mid",
+        "bear_bottom",
+        "bear_active",
+    ),
+    "SessionVWAP": ("vwap", "upper_1sd", "lower_1sd", "z_distance"),
+    "AtrPercentileRegime": ("percentile", "atr_ratio"),
 }
 
 ALLOWED_OPS: tuple[str, ...] = (
@@ -382,6 +401,16 @@ def compute_indicator_warmup(spec: IndicatorSpec, base_timeframe: str) -> int:
         base_min = TIMEFRAME_MINUTES[base_timeframe]
         htf_min = TIMEFRAME_MINUTES[p["htf"]]
         return (int(p["period"]) * 2 * htf_min + base_min - 1) // base_min
+    if t == "SwingPivotStructure":
+        return int(p["left_bars"]) + int(p["right_lag"]) + 1
+    if t == "FairValueGap":
+        return max(int(p["atr_period"]) + 1, 3)
+    if t == "SessionVWAP":
+        base_min = TIMEFRAME_MINUTES[base_timeframe]
+        bars_24h = (24 * 60 + base_min - 1) // base_min
+        return max(12, bars_24h)
+    if t == "AtrPercentileRegime":
+        return int(p["atr_period"]) + int(p["rank_window"])
     raise InvalidDslDefinition(f"Unknown indicator type {t!r}")
 
 
@@ -911,6 +940,20 @@ class StrategyAstValidator:
                 return default
             return val
 
+        def req_float(key: str, lo: Decimal, hi: Decimal, default: float) -> float:
+            raw_val = raw.get(key, default)
+            dec = _parse_decimal(raw_val)
+            if dec is None or dec < lo or dec > hi:
+                errors.append(
+                    DslValidationIssue(
+                        f"{path}.{key}",
+                        "PARAM_OUT_OF_RANGE",
+                        f"{key} must be between {_canonical_decimal_str(lo)} and {_canonical_decimal_str(hi)}",
+                    )
+                )
+                return default
+            return float(dec)
+
         clean: dict[str, Any] = {}
         if ind_type in ("EMA", "SMA"):
             check_unknown({"period", "source"})
@@ -1003,6 +1046,30 @@ class StrategyAstValidator:
             clean["htf"] = str(htf)
             clean["period"] = req_int("period", 2, 200)
             clean["source"] = opt_source(("close",), "close")
+        elif ind_type == "SwingPivotStructure":
+            check_unknown({"left_bars", "right_lag"})
+            clean["left_bars"] = req_int("left_bars", 3, 20, default=5)
+            clean["right_lag"] = req_int("right_lag", 2, 10, default=3)
+        elif ind_type == "FairValueGap":
+            check_unknown({"min_body_atr", "max_age_bars", "atr_period"})
+            clean["min_body_atr"] = req_float("min_body_atr", Decimal("0.2"), Decimal("3.0"), 0.75)
+            clean["max_age_bars"] = req_int("max_age_bars", 5, 100, default=30)
+            clean["atr_period"] = req_int("atr_period", 5, 50, default=14)
+        elif ind_type == "SessionVWAP":
+            check_unknown({"session_start_utc"})
+            clean["session_start_utc"] = req_int("session_start_utc", 0, 23, default=0)
+            if base_tf == "D1":
+                errors.append(
+                    DslValidationIssue(
+                        path,
+                        "INVALID_TIMEFRAME_FOR_SESSION_VWAP",
+                        "SessionVWAP is not supported when base_timeframe is D1",
+                    )
+                )
+        elif ind_type == "AtrPercentileRegime":
+            check_unknown({"atr_period", "rank_window"})
+            clean["atr_period"] = req_int("atr_period", 5, 50, default=14)
+            clean["rank_window"] = req_int("rank_window", 20, 500, default=100)
 
         return None if len(errors) > err_before else clean
 

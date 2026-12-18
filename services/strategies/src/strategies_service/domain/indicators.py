@@ -374,6 +374,215 @@ def _higher_timeframe_ema(
     return out
 
 
+def _swing_pivot_structure(
+    bars: list[Bar], left_bars: int, right_lag: int
+) -> dict[str, list[float | None]]:
+    """Causal confirmed swing pivots, BOS, and CHoCH (pivots visible only after ``right_lag``)."""
+    n = len(bars)
+    swing_high_out: list[float | None] = [None] * n
+    swing_low_out: list[float | None] = [None] * n
+    trend_out: list[float | None] = [None] * n
+    bos_out: list[float | None] = [None] * n
+    choch_out: list[float | None] = [None] * n
+
+    last_sh: float | None = None
+    last_sl: float | None = None
+    sh_broken = False
+    sl_broken = False
+    trend_state: float = 0.0
+
+    for k in range(n):
+        p = k - right_lag
+        if p >= left_bars:
+            cand_hi = float(bars[p].high)
+            cand_lo = float(bars[p].low)
+            left_his = [float(bars[j].high) for j in range(p - left_bars, p)]
+            right_his = [float(bars[j].high) for j in range(p + 1, k + 1)]
+            if cand_hi >= max(left_his) and cand_hi > max(right_his):
+                last_sh = cand_hi
+                sh_broken = False
+
+            left_los = [float(bars[j].low) for j in range(p - left_bars, p)]
+            right_los = [float(bars[j].low) for j in range(p + 1, k + 1)]
+            if cand_lo <= min(left_los) and cand_lo < min(right_los):
+                last_sl = cand_lo
+                sl_broken = False
+
+        close_k = float(bars[k].close)
+        bos_val = 0.0
+        choch_val = 0.0
+
+        if last_sh is not None and not sh_broken and close_k > last_sh:
+            if trend_state == -1.0:
+                choch_val = 1.0
+            else:
+                bos_val = 1.0
+            trend_state = 1.0
+            sh_broken = True
+        elif last_sl is not None and not sl_broken and close_k < last_sl:
+            if trend_state == 1.0:
+                choch_val = 1.0
+            else:
+                bos_val = 1.0
+            trend_state = -1.0
+            sl_broken = True
+
+        swing_high_out[k] = last_sh
+        swing_low_out[k] = last_sl
+        trend_out[k] = trend_state if (last_sh is not None or last_sl is not None) else None
+        bos_out[k] = bos_val
+        choch_out[k] = choch_val
+
+    return {
+        "last_swing_high": swing_high_out,
+        "last_swing_low": swing_low_out,
+        "trend_state": trend_out,
+        "bos_confirmed": bos_out,
+        "choch_confirmed": choch_out,
+    }
+
+
+def _fair_value_gap(
+    bars: list[Bar], min_body_atr: float, max_age_bars: int, atr_period: int
+) -> dict[str, list[float | None]]:
+    """Causal 3-candle FVG detector with persistent unmitigated zone and TTL expiration."""
+    n = len(bars)
+    bull_top_out: list[float | None] = [None] * n
+    bull_mid_out: list[float | None] = [None] * n
+    bull_bot_out: list[float | None] = [None] * n
+    bull_act_out: list[float | None] = [None] * n
+    bear_top_out: list[float | None] = [None] * n
+    bear_mid_out: list[float | None] = [None] * n
+    bear_bot_out: list[float | None] = [None] * n
+    bear_act_out: list[float | None] = [None] * n
+
+    atrs = _wilder_atr(bars, atr_period)
+    bull_zone: tuple[float, float, float] | None = None
+    bull_age = 0
+    bear_zone: tuple[float, float, float] | None = None
+    bear_age = 0
+
+    for k in range(n):
+        close_k = float(bars[k].close)
+        if bull_zone is not None:
+            bull_age += 1
+            if bull_age > max_age_bars or close_k < bull_zone[2]:
+                bull_zone = None
+                bull_age = 0
+        if bear_zone is not None:
+            bear_age += 1
+            if bear_age > max_age_bars or close_k > bear_zone[0]:
+                bear_zone = None
+                bear_age = 0
+
+        if k >= 2:
+            atr_mid = atrs[k - 1]
+            body_mid = abs(float(bars[k - 1].close) - float(bars[k - 1].open))
+            if atr_mid is not None and atr_mid > 0.0 and body_mid >= min_body_atr * atr_mid:
+                hi_prev2 = float(bars[k - 2].high)
+                lo_prev2 = float(bars[k - 2].low)
+                lo_k = float(bars[k].low)
+                hi_k = float(bars[k].high)
+                if lo_k > hi_prev2:
+                    bull_zone = (lo_k, (lo_k + hi_prev2) / 2.0, hi_prev2)
+                    bull_age = 0
+                elif hi_k < lo_prev2:
+                    bear_zone = (lo_prev2, (lo_prev2 + hi_k) / 2.0, hi_k)
+                    bear_age = 0
+
+        if bull_zone is not None:
+            bull_top_out[k], bull_mid_out[k], bull_bot_out[k] = bull_zone
+            bull_act_out[k] = 1.0
+        else:
+            bull_act_out[k] = 0.0
+
+        if bear_zone is not None:
+            bear_top_out[k], bear_mid_out[k], bear_bot_out[k] = bear_zone
+            bear_act_out[k] = 1.0
+        else:
+            bear_act_out[k] = 0.0
+
+    return {
+        "bull_top": bull_top_out,
+        "bull_mid": bull_mid_out,
+        "bull_bottom": bull_bot_out,
+        "bull_active": bull_act_out,
+        "bear_top": bear_top_out,
+        "bear_mid": bear_mid_out,
+        "bear_bottom": bear_bot_out,
+        "bear_active": bear_act_out,
+    }
+
+
+def _session_vwap(bars: list[Bar], session_start_utc: int) -> dict[str, list[float | None]]:
+    """Causal intraday session VWAP with 1-sigma bands and standardized Z-distance."""
+    n = len(bars)
+    vwap_out: list[float | None] = [None] * n
+    upper_out: list[float | None] = [None] * n
+    lower_out: list[float | None] = [None] * n
+    z_out: list[float | None] = [None] * n
+
+    current_epoch: date | None = None
+    sum_pv = 0.0
+    sum_v = 0.0
+    sum_p2v = 0.0
+
+    for k, bar in enumerate(bars):
+        open_utc = bar.time.astimezone(UTC)
+        epoch = (open_utc - timedelta(hours=session_start_utc)).date()
+        if epoch != current_epoch:
+            current_epoch = epoch
+            sum_pv = 0.0
+            sum_v = 0.0
+            sum_p2v = 0.0
+
+        tp = (float(bar.high) + float(bar.low) + float(bar.close)) / 3.0
+        vol = float(bar.volume) if bar.volume > 0 else 1.0
+        sum_pv += tp * vol
+        sum_v += vol
+        sum_p2v += tp * tp * vol
+
+        vwap = sum_pv / sum_v
+        var = max(0.0, (sum_p2v / sum_v) - (vwap * vwap))
+        sd = math.sqrt(var)
+        vwap_out[k] = vwap
+        upper_out[k] = vwap + sd
+        lower_out[k] = vwap - sd
+        z_out[k] = (float(bar.close) - vwap) / sd if sd > 0.0 else 0.0
+
+    return {
+        "vwap": vwap_out,
+        "upper_1sd": upper_out,
+        "lower_1sd": lower_out,
+        "z_distance": z_out,
+    }
+
+
+def _atr_percentile_regime(
+    bars: list[Bar], atr_period: int, rank_window: int
+) -> dict[str, list[float | None]]:
+    """Causal rolling ATR percentile rank (0..100) and ratio to window mean."""
+    n = len(bars)
+    pct_out: list[float | None] = [None] * n
+    ratio_out: list[float | None] = [None] * n
+    atrs = _wilder_atr(bars, atr_period)
+    valid_history: list[float] = []
+
+    for k, val in enumerate(atrs):
+        if val is None:
+            continue
+        valid_history.append(val)
+        if len(valid_history) < rank_window:
+            continue
+        win = valid_history[-rank_window:]
+        le_count = sum(1 for v in win if v <= val)
+        pct_out[k] = 100.0 * le_count / len(win)
+        mean_atr = sum(win) / len(win)
+        ratio_out[k] = val / mean_atr if mean_atr > 0.0 else 1.0
+
+    return {"percentile": pct_out, "atr_ratio": ratio_out}
+
+
 def compute_indicator_series(
     spec: IndicatorSpec, bars: list[Bar], base_timeframe: str
 ) -> dict[str, list[float | None]]:
@@ -415,4 +624,17 @@ def compute_indicator_series(
                 str(p.get("source", "close")),
             )
         }
+    if t == "SwingPivotStructure":
+        return _swing_pivot_structure(bars, int(p["left_bars"]), int(p["right_lag"]))
+    if t == "FairValueGap":
+        return _fair_value_gap(
+            bars,
+            float(p["min_body_atr"]),
+            int(p["max_age_bars"]),
+            int(p["atr_period"]),
+        )
+    if t == "SessionVWAP":
+        return _session_vwap(bars, int(p["session_start_utc"]))
+    if t == "AtrPercentileRegime":
+        return _atr_percentile_regime(bars, int(p["atr_period"]), int(p["rank_window"]))
     raise InvalidDslDefinition(f"Unsupported indicator type {t!r}")

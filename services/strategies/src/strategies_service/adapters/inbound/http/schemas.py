@@ -12,6 +12,7 @@ from strategies_service.application.use_cases.check_promotion_readiness import (
     PromotionGateCheck,
     PromotionReadinessResult,
 )
+from strategies_service.application.use_cases.export_strategy_version import StrategyConfigExport
 from strategies_service.domain.blueprints import (
     BuilderIndicatorCatalogItem,
     BuilderOperatorCatalogItem,
@@ -448,4 +449,64 @@ class PromotionReadinessOut(BaseModel):
             live_ready=res.live_ready,
             checks=[PromotionGateCheckOut.from_domain(c) for c in res.checks],
             blocking_reasons=list(res.blocking_reasons),
+        )
+
+
+class ExportStrategyMetaOut(BaseModel):
+    id: str
+    name: str
+    description: str | None
+    kind: str
+    template_key: str | None
+    blueprint_key: str | None
+
+
+class ExportVersionMetaOut(BaseModel):
+    id: str
+    version_number: int
+    causality_mode: str
+    notes: str | None
+    params: dict[str, Any]
+    definition: dict[str, Any] | None
+    definition_sha256: str | None
+    warmup_bars: int
+    risk_config: dict[str, Any] | None
+    execution_guards: dict[str, Any] | None
+
+
+class StrategyConfigExportOut(BaseModel):
+    export_schema_version: int
+    exported_at: datetime
+    strategy: ExportStrategyMetaOut
+    version: ExportVersionMetaOut
+    rule_summary_en: str
+    rule_summary_es: str
+
+    @classmethod
+    def from_domain(cls, exp: StrategyConfigExport) -> StrategyConfigExportOut:
+        return cls(
+            export_schema_version=exp.export_schema_version,
+            exported_at=exp.exported_at,
+            strategy=ExportStrategyMetaOut(
+                id=exp.strategy_id,
+                name=exp.strategy_name,
+                description=exp.strategy_description,
+                kind=exp.kind,
+                template_key=exp.template_key,
+                blueprint_key=exp.blueprint_key,
+            ),
+            version=ExportVersionMetaOut(
+                id=exp.version_id,
+                version_number=exp.version_number,
+                causality_mode=exp.causality_mode,
+                notes=exp.notes,
+                params=exp.params,
+                definition=exp.definition,
+                definition_sha256=exp.definition_sha256,
+                warmup_bars=exp.warmup_bars,
+                risk_config=exp.risk_config,
+                execution_guards=exp.execution_guards,
+            ),
+            rule_summary_en=exp.rule_summary_en,
+            rule_summary_es=exp.rule_summary_es,
         )

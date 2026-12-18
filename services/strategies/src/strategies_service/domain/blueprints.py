@@ -154,6 +154,65 @@ BUILDER_INDICATOR_CATALOG: tuple[BuilderIndicatorCatalogItem, ...] = (
         outputs=("value",),
         warmup_formula_desc="period * 2 * (htf_minutes / base_tf_minutes)",
     ),
+    BuilderIndicatorCatalogItem(
+        type="SwingPivotStructure",
+        label="Causal Swing Pivot Structure (BOS / CHoCH)",
+        help_topic_id="swing_pivot_structure",
+        params_schema={
+            "left_bars": {"type": "int", "min": 3, "max": 20, "default": 5},
+            "right_lag": {"type": "int", "min": 2, "max": 10, "default": 3},
+        },
+        outputs=(
+            "last_swing_high",
+            "last_swing_low",
+            "trend_state",
+            "bos_confirmed",
+            "choch_confirmed",
+        ),
+        warmup_formula_desc="left_bars + right_lag + 1",
+    ),
+    BuilderIndicatorCatalogItem(
+        type="FairValueGap",
+        label="Causal 3-Bar Fair Value Gap (FVG)",
+        help_topic_id="fair_value_gap",
+        params_schema={
+            "min_body_atr": {"type": "float", "min": 0.2, "max": 3.0, "default": 0.75},
+            "max_age_bars": {"type": "int", "min": 5, "max": 100, "default": 30},
+            "atr_period": {"type": "int", "min": 5, "max": 50, "default": 14},
+        },
+        outputs=(
+            "bull_top",
+            "bull_mid",
+            "bull_bottom",
+            "bull_active",
+            "bear_top",
+            "bear_mid",
+            "bear_bottom",
+            "bear_active",
+        ),
+        warmup_formula_desc="max(atr_period + 1, 3)",
+    ),
+    BuilderIndicatorCatalogItem(
+        type="SessionVWAP",
+        label="Intraday Session VWAP & 1-Sigma Bands",
+        help_topic_id="session_vwap",
+        params_schema={
+            "session_start_utc": {"type": "int", "min": 0, "max": 23, "default": 0},
+        },
+        outputs=("vwap", "upper_1sd", "lower_1sd", "z_distance"),
+        warmup_formula_desc="max(12, ceil(24h / tf_hours))",
+    ),
+    BuilderIndicatorCatalogItem(
+        type="AtrPercentileRegime",
+        label="ATR Volatility Percentile Regime (0..100)",
+        help_topic_id="atr_percentile_regime",
+        params_schema={
+            "atr_period": {"type": "int", "min": 5, "max": 50, "default": 14},
+            "rank_window": {"type": "int", "min": 20, "max": 500, "default": 100},
+        },
+        outputs=("percentile", "atr_ratio"),
+        warmup_formula_desc="atr_period + rank_window",
+    ),
 )
 
 BUILDER_OPERATOR_CATALOG: tuple[BuilderOperatorCatalogItem, ...] = (
@@ -1037,6 +1096,402 @@ STARTER_BLUEPRINTS: tuple[StarterBlueprint, ...] = (
             "session_end_utc": 16,
             "max_spread_pips": 2.5,
             "max_spread_to_sl_ratio": 0.15,
+        },
+    ),
+    StarterBlueprint(
+        key="smc_bos_fvg_pullback",
+        name="SMC Causal BOS + FVG Mitigation + Volatility Regime",
+        description=(
+            "Zero-lookahead market structure BOS/trend bias paired with an unmitigated 3-bar "
+            "Fair Value Gap midpoint pullback and bounded ATR volatility regime."
+        ),
+        market_regime="trend",
+        recommended_symbols=("EURUSD", "GBPUSD", "XAUUSD"),
+        recommended_timeframe="M15",
+        rationale=(
+            "Avoids isolated Order Block failures (>55% standalone loss rate) by requiring causal "
+            "swing structure alignment (lag-confirmed BOS), active FVG mitigation, and healthy volatility percentile."
+        ),
+        definition={
+            "schema_version": 1,
+            "base_timeframe": "M15",
+            "supported_symbols": ["EURUSD", "GBPUSD", "XAUUSD"],
+            "indicators": [
+                {
+                    "id": "swing_struct",
+                    "type": "SwingPivotStructure",
+                    "params": {"left_bars": 5, "right_lag": 3},
+                },
+                {
+                    "id": "fvg_zone",
+                    "type": "FairValueGap",
+                    "params": {"min_body_atr": 0.75, "max_age_bars": 30, "atr_period": 14},
+                },
+                {
+                    "id": "vol_regime",
+                    "type": "AtrPercentileRegime",
+                    "params": {"atr_period": 14, "rank_window": 100},
+                },
+                {"id": "atr_14", "type": "ATR", "params": {"period": 14}},
+            ],
+            "rules": {
+                "long_entry": {
+                    "op": "AND",
+                    "children": [
+                        {"op": "IN_SESSION_UTC", "start_hour_utc": 7, "end_hour_utc": 19},
+                        {
+                            "op": "GT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "swing_struct",
+                                "output": "trend_state",
+                                "offset": 0,
+                            },
+                            "right": {"kind": "constant", "value": "0"},
+                        },
+                        {
+                            "op": "GT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "fvg_zone",
+                                "output": "bull_active",
+                                "offset": 0,
+                            },
+                            "right": {"kind": "constant", "value": "0"},
+                        },
+                        {
+                            "op": "PRICE_RELATION",
+                            "price_field": "low",
+                            "price_offset": 0,
+                            "comparator": "LTE",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "fvg_zone",
+                                "output": "bull_top",
+                                "offset": 0,
+                            },
+                        },
+                        {
+                            "op": "PRICE_RELATION",
+                            "price_field": "close",
+                            "price_offset": 0,
+                            "comparator": "GT",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "fvg_zone",
+                                "output": "bull_mid",
+                                "offset": 0,
+                            },
+                        },
+                        {
+                            "op": "BETWEEN",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "vol_regime",
+                                "output": "percentile",
+                                "offset": 0,
+                            },
+                            "min": {"kind": "constant", "value": "25"},
+                            "max": {"kind": "constant", "value": "85"},
+                        },
+                    ],
+                },
+                "short_entry": {
+                    "op": "AND",
+                    "children": [
+                        {"op": "IN_SESSION_UTC", "start_hour_utc": 7, "end_hour_utc": 19},
+                        {
+                            "op": "LT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "swing_struct",
+                                "output": "trend_state",
+                                "offset": 0,
+                            },
+                            "right": {"kind": "constant", "value": "0"},
+                        },
+                        {
+                            "op": "GT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "fvg_zone",
+                                "output": "bear_active",
+                                "offset": 0,
+                            },
+                            "right": {"kind": "constant", "value": "0"},
+                        },
+                        {
+                            "op": "PRICE_RELATION",
+                            "price_field": "high",
+                            "price_offset": 0,
+                            "comparator": "GTE",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "fvg_zone",
+                                "output": "bear_bottom",
+                                "offset": 0,
+                            },
+                        },
+                        {
+                            "op": "PRICE_RELATION",
+                            "price_field": "close",
+                            "price_offset": 0,
+                            "comparator": "LT",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "fvg_zone",
+                                "output": "bear_mid",
+                                "offset": 0,
+                            },
+                        },
+                        {
+                            "op": "BETWEEN",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "vol_regime",
+                                "output": "percentile",
+                                "offset": 0,
+                            },
+                            "min": {"kind": "constant", "value": "25"},
+                            "max": {"kind": "constant", "value": "85"},
+                        },
+                    ],
+                },
+                "long_exit": None,
+                "short_exit": None,
+            },
+            "conflict_policy": "skip",
+        },
+        risk_config={
+            "sl_mode": "atr_multiple",
+            "sl_atr_mult": 1.5,
+            "sl_pips": None,
+            "tp_mode": "rr_multiple",
+            "target_rr": 2.4,
+            "tp_atr_mult": None,
+            "tp_pips": None,
+            "sizing_mode": "risk_pct_equity",
+            "fixed_lots": None,
+            "risk_pct": 1.0,
+            "risk_usd": None,
+            "be_trigger_r": 1.0,
+            "be_offset_pips": 0.0,
+            "trail_mode": "none",
+            "trail_atr_mult": None,
+            "trail_r_mult": None,
+        },
+        execution_guards={
+            "session_start_utc": 7,
+            "session_end_utc": 19,
+            "max_spread_pips": 2.5,
+            "max_spread_to_sl_ratio": 0.15,
+        },
+    ),
+    StarterBlueprint(
+        key="vwap_adx_exhaustion_reversion",
+        name="Session VWAP + ADX Exhaustion Mean Reversion",
+        description=(
+            "Intraday fair-value reversion toward Session VWAP triggered on 1-sigma band "
+            "re-entry when Wilder ADX is rolling over from exhaustion."
+        ),
+        market_regime="range",
+        recommended_symbols=("EURUSD", "GBPUSD", "EURGBP"),
+        recommended_timeframe="M15",
+        rationale=(
+            "Formalizes Bhatti (2026) ADX-conditioned VWAP exhaustion reversion using strictly "
+            "causal session accumulators, ADX rollover gating, and VWAP mean exit."
+        ),
+        definition={
+            "schema_version": 1,
+            "base_timeframe": "M15",
+            "supported_symbols": ["EURUSD", "GBPUSD", "EURGBP"],
+            "indicators": [
+                {"id": "vwap", "type": "SessionVWAP", "params": {"session_start_utc": 0}},
+                {"id": "adx_14", "type": "ADX", "params": {"period": 14}},
+                {"id": "rsi_14", "type": "RSI", "params": {"period": 14, "source": "close"}},
+                {"id": "atr_14", "type": "ATR", "params": {"period": 14}},
+            ],
+            "rules": {
+                "long_entry": {
+                    "op": "AND",
+                    "children": [
+                        {"op": "IN_SESSION_UTC", "start_hour_utc": 7, "end_hour_utc": 19},
+                        {
+                            "op": "LT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "adx_14",
+                                "output": "adx",
+                                "offset": 0,
+                            },
+                            "right": {
+                                "kind": "indicator",
+                                "indicator_id": "adx_14",
+                                "output": "adx",
+                                "offset": 1,
+                            },
+                        },
+                        {
+                            "op": "LT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "adx_14",
+                                "output": "adx",
+                                "offset": 0,
+                            },
+                            "right": {"kind": "constant", "value": "26"},
+                        },
+                        {
+                            "op": "PRICE_RELATION",
+                            "price_field": "low",
+                            "price_offset": 1,
+                            "comparator": "LT",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "vwap",
+                                "output": "lower_1sd",
+                                "offset": 1,
+                            },
+                        },
+                        {
+                            "op": "PRICE_RELATION",
+                            "price_field": "close",
+                            "price_offset": 0,
+                            "comparator": "GT",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "vwap",
+                                "output": "lower_1sd",
+                                "offset": 0,
+                            },
+                        },
+                        {
+                            "op": "LT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "rsi_14",
+                                "output": "value",
+                                "offset": 0,
+                            },
+                            "right": {"kind": "constant", "value": "42"},
+                        },
+                    ],
+                },
+                "short_entry": {
+                    "op": "AND",
+                    "children": [
+                        {"op": "IN_SESSION_UTC", "start_hour_utc": 7, "end_hour_utc": 19},
+                        {
+                            "op": "LT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "adx_14",
+                                "output": "adx",
+                                "offset": 0,
+                            },
+                            "right": {
+                                "kind": "indicator",
+                                "indicator_id": "adx_14",
+                                "output": "adx",
+                                "offset": 1,
+                            },
+                        },
+                        {
+                            "op": "LT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "adx_14",
+                                "output": "adx",
+                                "offset": 0,
+                            },
+                            "right": {"kind": "constant", "value": "26"},
+                        },
+                        {
+                            "op": "PRICE_RELATION",
+                            "price_field": "high",
+                            "price_offset": 1,
+                            "comparator": "GT",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "vwap",
+                                "output": "upper_1sd",
+                                "offset": 1,
+                            },
+                        },
+                        {
+                            "op": "PRICE_RELATION",
+                            "price_field": "close",
+                            "price_offset": 0,
+                            "comparator": "LT",
+                            "target": {
+                                "kind": "indicator",
+                                "indicator_id": "vwap",
+                                "output": "upper_1sd",
+                                "offset": 0,
+                            },
+                        },
+                        {
+                            "op": "GT",
+                            "left": {
+                                "kind": "indicator",
+                                "indicator_id": "rsi_14",
+                                "output": "value",
+                                "offset": 0,
+                            },
+                            "right": {"kind": "constant", "value": "58"},
+                        },
+                    ],
+                },
+                "long_exit": {
+                    "op": "PRICE_RELATION",
+                    "price_field": "close",
+                    "price_offset": 0,
+                    "comparator": "GTE",
+                    "target": {
+                        "kind": "indicator",
+                        "indicator_id": "vwap",
+                        "output": "vwap",
+                        "offset": 0,
+                    },
+                },
+                "short_exit": {
+                    "op": "PRICE_RELATION",
+                    "price_field": "close",
+                    "price_offset": 0,
+                    "comparator": "LTE",
+                    "target": {
+                        "kind": "indicator",
+                        "indicator_id": "vwap",
+                        "output": "vwap",
+                        "offset": 0,
+                    },
+                },
+            },
+            "conflict_policy": "skip",
+        },
+        risk_config={
+            "sl_mode": "atr_multiple",
+            "sl_atr_mult": 1.5,
+            "sl_pips": None,
+            "tp_mode": "rr_multiple",
+            "target_rr": 1.8,
+            "tp_atr_mult": None,
+            "tp_pips": None,
+            "sizing_mode": "risk_pct_equity",
+            "fixed_lots": None,
+            "risk_pct": 1.0,
+            "risk_usd": None,
+            "be_trigger_r": 0.9,
+            "be_offset_pips": 0.0,
+            "trail_mode": "none",
+            "trail_atr_mult": None,
+            "trail_r_mult": None,
+        },
+        execution_guards={
+            "session_start_utc": 7,
+            "session_end_utc": 19,
+            "max_spread_pips": 2.0,
+            "max_spread_to_sl_ratio": 0.12,
         },
     ),
 )

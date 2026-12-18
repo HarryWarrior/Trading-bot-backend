@@ -248,7 +248,7 @@ def test_custom_dsl_builder_catalog_validate_crud_and_promotion_readiness(client
     bcat = client.get(f"{BASE}/builder/catalog", headers=auth("alice"))
     assert bcat.status_code == 200, bcat.text
     cdata = bcat.json()["data"]
-    assert len(cdata["indicators"]) == 10
+    assert len(cdata["indicators"]) == 14
     assert len(cdata["operators"]) == 10
     assert cdata["limits"] == {
         "max_indicators": 12,
@@ -256,7 +256,7 @@ def test_custom_dsl_builder_catalog_validate_crud_and_promotion_readiness(client
         "max_ast_nodes": 64,
         "max_lookback_offset": 50,
     }
-    assert len(cdata["blueprints"]) == 5
+    assert len(cdata["blueprints"]) == 7
 
     bp = next(b for b in cdata["blueprints"] if b["key"] == "ema_pullback_rsi")
     val_ok = client.post(
@@ -409,3 +409,38 @@ def test_custom_dsl_builder_catalog_validate_crud_and_promotion_readiness(client
     )
     assert internal_ready.status_code == 200
     assert internal_ready.json()["data"]["paper_ready"] is True
+
+    # Export configuration (custom_dsl) -> portable JSON re-validates cleanly & enforces 404 isolation
+    exp = client.get(
+        f"{BASE}/{s_data['id']}/versions/{v1_data['id']}/export",
+        headers=auth("alice"),
+    )
+    assert exp.status_code == 200, exp.text
+    exp_data = exp.json()["data"]
+    assert exp_data["export_schema_version"] == 1
+    assert exp_data["strategy"]["id"] == s_data["id"]
+    assert exp_data["version"]["id"] == v1_data["id"]
+    assert exp_data["version"]["definition_sha256"] == v1_data["definition_sha256"]
+    assert exp_data["rule_summary_en"]
+    assert exp_data["rule_summary_es"]
+
+    reval = client.post(
+        f"{BASE}/builder/validate",
+        json={
+            "definition": exp_data["version"]["definition"],
+            "risk_config": exp_data["version"]["risk_config"],
+            "execution_guards": exp_data["version"]["execution_guards"],
+        },
+        headers=auth("alice"),
+    )
+    assert reval.status_code == 200
+    assert reval.json()["data"]["valid"] is True
+    assert reval.json()["data"]["definition_sha256"] == v1_data["definition_sha256"]
+
+    assert (
+        client.get(
+            f"{BASE}/{s_data['id']}/versions/{v1_data['id']}/export",
+            headers=auth("bob"),
+        ).status_code
+        == 404
+    )

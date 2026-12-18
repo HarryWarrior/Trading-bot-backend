@@ -65,11 +65,11 @@ async def test_spec014_custom_dsl_end_to_end_blueprints_rigor_gate_and_execution
     alice = await stack.register()
     bob = await stack.register()
 
-    # 1. Verify all 5 Phase 1 starter blueprints validate & create cleanly
+    # 1. Verify all 7 starter blueprints (v1 + v2) validate & create cleanly
     cat_resp = await stack.strategies.get(f"{STRATEGIES}/builder/catalog", headers=alice.headers)
     assert cat_resp.status_code == 200, cat_resp.text
     catalog = cat_resp.json()["data"]
-    assert len(catalog["blueprints"]) == 5
+    assert len(catalog["blueprints"]) == 7
 
     for bp in catalog["blueprints"]:
         val = await stack.strategies.post(

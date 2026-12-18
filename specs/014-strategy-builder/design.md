@@ -297,3 +297,20 @@ All endpoints return `trading_shared.envelope.SuccessResponse[T]` (`ok(data, ver
 3. All 5 Phase 1 starter blueprints (`ema_pullback_rsi`, `donchian_atr_breakout`, `bb_adx_mean_reversion`, `mtf_ema_bias_entry`, `session_sweep_reversal`) validate cleanly, compute `warmup_bars`, and run end-to-end through `backtester` (`010`)—including `long_exit` / `short_exit` `exit_reason="SIGNAL"` execution at bar `t` open—with `DataIntegrityReport`, `BenchmarkSuite`, `CostSensitivityReport`, `PeriodStabilityReport`, and exact `Decimal` reconciliation.
 4. `execution` (`003`) runs the exact same `CausalDslEvaluator` in `paper` and `live` via `StrategySource`, enforces `promotion-readiness` (`010` rigor gate + `003` `Mandate` + `HALT`), and returns `404` for cross-tenant `strategy_id` / `version_id` access.
 5. `test_architecture.py`, `test_no_fake_data_guard.py`, and Ruff pass across `strategies`, `backtester`, and `execution` with zero `eval()`/`exec()` usage.
+
+---
+
+## 9. Spec 014 v2 Addendum — Causal Market Structure/SMC Primitives & Portable Configuration Export
+
+Added in response to the 2025–2026 quantitative & SMC/ICT research audit (`trading-ai-lab/research/`):
+
+1. **Four New Zero-Lookahead Causal Indicators (`domain/indicators.py` & `domain/dsl.py`):**
+   - `SwingPivotStructure(left_bars: 3..20, right_lag: 2..10)` → `last_swing_high`, `last_swing_low`, `trend_state`, `bos_confirmed`, `choch_confirmed` (warmup `left_bars + right_lag + 1`). Pivots at `p = k - right_lag` are only confirmed once `right_lag` closed bars have elapsed (`0` lookahead).
+   - `FairValueGap(min_body_atr: 0.2..3.0, max_age_bars: 5..100, atr_period: 5..50)` → `bull_top`, `bull_mid`, `bull_bottom`, `bull_active`, `bear_top`, `bear_mid`, `bear_bottom`, `bear_active` (warmup `max(atr_period + 1, 3)`). Tracks persistent 3-candle unmitigated zones with ATR displacement gating and TTL/close-through invalidation.
+   - `SessionVWAP(session_start_utc: 0..23)` → `vwap`, `upper_1sd`, `lower_1sd`, `z_distance` (warmup `max(12, ceil(24h / tf_hours))`; rejected on `D1`).
+   - `AtrPercentileRegime(atr_period: 5..50, rank_window: 20..500)` → `percentile`, `atr_ratio` (warmup `atr_period + rank_window`).
+2. **Two New Starter Blueprints (`domain/blueprints.py`, total 7):**
+   - `smc_bos_fvg_pullback` (*SMC Causal BOS + FVG Mitigation + Volatility Regime*)
+   - `vwap_adx_exhaustion_reversion` (*Session VWAP + ADX Exhaustion Mean Reversion*)
+3. **Portable Configuration Export (`GET /api/v1/strategies/{strategy_id}/versions/{version_id}/export`):**
+   - Returns `StrategyConfigExportOut` (`export_schema_version=1`, `exported_at`, `strategy`, `version`, `rule_summary_en`, `rule_summary_es`) for both `custom_dsl` and `template` versions, enforcing `user_id` multi-tenant `404` isolation and emitting Spec `009` `strategies.strategy_exported` audit events.

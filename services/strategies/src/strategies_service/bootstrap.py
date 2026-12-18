@@ -22,6 +22,9 @@ from strategies_service.application.use_cases.check_promotion_readiness import (
 )
 from strategies_service.application.use_cases.create_strategy import CreateStrategy
 from strategies_service.application.use_cases.evaluate_version import EvaluateVersion
+from strategies_service.application.use_cases.export_strategy_version import (
+    ExportStrategyVersion,
+)
 from strategies_service.application.use_cases.get_builder_catalog import GetBuilderCatalog
 from strategies_service.application.use_cases.get_strategy import GetStrategy
 from strategies_service.application.use_cases.list_catalog import ListCatalog
@@ -46,6 +49,7 @@ class Container:
     get_strategy: GetStrategy
     evaluate_version: EvaluateVersion
     check_promotion_readiness: CheckPromotionReadiness
+    export_strategy_version: ExportStrategyVersion
 
     async def create_indexes(self) -> None:
         create = getattr(self.repository, "create_indexes", None)
@@ -93,4 +97,5 @@ def build_container(
         get_strategy=GetStrategy(repository),
         evaluate_version=EvaluateVersion(repository),
         check_promotion_readiness=CheckPromotionReadiness(repository, backtester, audit=recorder),
+        export_strategy_version=ExportStrategyVersion(repository, clock, audit=recorder),
     )

@@ -29,6 +29,7 @@ from strategies_service.adapters.inbound.http.schemas import (
     PromotionReadinessIn,
     PromotionReadinessOut,
     StarterBlueprintOut,
+    StrategyConfigExportOut,
     StrategyCreatedOut,
     StrategyDetailOut,
     StrategyOut,
@@ -317,3 +318,21 @@ async def check_promotion_readiness(
         run_id=resolved_run_id,
     )
     return ok(PromotionReadinessOut.from_domain(result), container.settings.version)
+
+
+@router.get(
+    "/{strategy_id}/versions/{version_id}/export",
+    response_model=SuccessResponse[StrategyConfigExportOut],
+)
+async def export_strategy_version(
+    strategy_id: str,
+    version_id: str,
+    user: CurrentUser = Depends(get_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[StrategyConfigExportOut]:
+    exported = await container.export_strategy_version.execute(
+        user.id,
+        strategy_id=strategy_id,
+        version_id=version_id,
+    )
+    return ok(StrategyConfigExportOut.from_domain(exported), container.settings.version)
