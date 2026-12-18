@@ -7,6 +7,7 @@ import logging
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 from backtester_service.application.ports.gateways import (
     Clock,
@@ -92,6 +93,7 @@ class RunBacktest:
         execution_guards: ExecutionGuards | None = None,
         validation_config: ValidationConfig | None = None,
         symbol_spec: SymbolSpecOverride | None = None,
+        params_override: dict[str, Any] | None = None,
     ) -> BacktestRun:
         clean_symbol = symbol.strip().upper()
         clean_tf = timeframe.strip().upper()
@@ -120,6 +122,7 @@ class RunBacktest:
             )
 
         resolved = await self._strategies.resolve_version(user_id, strategy_id, version_id)
+        merged_params = {**dict(resolved.get("params", {})), **dict(params_override or {})}
         now = self._clock.now()
         run = BacktestRun(
             id=self._ids.new_id(),
@@ -127,7 +130,7 @@ class RunBacktest:
             strategy_id=resolved.get("strategy_id", strategy_id),
             strategy_version_id=resolved["id"],
             template_key=resolved["template_key"],
-            params=dict(resolved.get("params", {})),
+            params=merged_params,
             symbol=clean_symbol,
             timeframe=clean_tf,
             initial_balance=initial_balance,
@@ -350,7 +353,11 @@ class ExecuteBacktestJob:
 
             await self._runs.update_progress(user_id, run_id, owner, 40, self._clock.now())
             signals = await self._strategies.compute_signals(
-                user_id, leased.strategy_id, leased.strategy_version_id, prepared_bars
+                user_id,
+                leased.strategy_id,
+                leased.strategy_version_id,
+                prepared_bars,
+                params_override=leased.params or None,
             )
             await self._runs.update_progress(user_id, run_id, owner, 65, self._clock.now())
 
@@ -459,8 +466,19 @@ class ListRuns:
     def __init__(self, runs: BacktestRepository) -> None:
         self._runs = runs
 
-    async def execute(self, user_id: str) -> list[BacktestRun]:
-        return await self._runs.list_runs(user_id)
+    async def execute(self, user_id: str, *, favorites_only: bool = False) -> list[BacktestRun]:
+        return await self._runs.list_runs(user_id, favorites_only=favorites_only)
+
+
+class SetRunFavorite:
+    def __init__(self, runs: BacktestRepository) -> None:
+        self._runs = runs
+
+    async def execute(self, user_id: str, run_id: str, is_favorite: bool) -> BacktestRun:
+        updated = await self._runs.set_favorite(user_id, run_id, is_favorite)
+        if updated is None:
+            raise BacktestNotFound(run_id)
+        return updated
 
 
 class GetRun:
@@ -492,6 +510,21 @@ class ListRunTrades:
             if stored:
                 return stored
         return list(run.trades)
+
+    async def execute_page(
+        self, user_id: str, run_id: str, *, page: int, page_size: int
+    ) -> tuple[list[SimulatedTrade], int]:
+        run = await self._runs.get_run(user_id, run_id)
+        if run is None:
+            raise BacktestNotFound(run_id)
+        if self._trades_repo is not None:
+            items, total = await self._trades_repo.list_run_trades_page(
+                user_id, run_id, page=page, page_size=page_size
+            )
+            if total > 0:
+                return items, total
+        start = (page - 1) * page_size
+        return list(run.trades[start : start + page_size]), len(run.trades)
 
 
 class GetRunBenchmarks:

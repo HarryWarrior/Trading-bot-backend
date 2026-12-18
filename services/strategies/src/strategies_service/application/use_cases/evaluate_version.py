@@ -1,5 +1,11 @@
+from typing import Any
+
 from strategies_service.application.ports.strategy_repository import StrategyRepository
-from strategies_service.domain.catalog import compute_causal_signals, evaluate_template
+from strategies_service.domain.catalog import (
+    compute_causal_signals,
+    evaluate_template,
+    validate_template_params,
+)
 from strategies_service.domain.errors import StrategyNotFound, VersionNotFound
 from strategies_service.domain.models import (
     Bar,
@@ -48,6 +54,7 @@ class EvaluateVersion:
         strategy_id: str,
         version_id: str,
         bars: list[Bar],
+        params_override: dict[str, Any] | None = None,
     ) -> list[CausalSignal]:
         strategy = await self._repository.get_strategy(user_id, strategy_id)
         if strategy is None:
@@ -55,4 +62,8 @@ class EvaluateVersion:
         version = await self._repository.get_version(user_id, strategy_id, version_id)
         if version is None:
             raise VersionNotFound(f"Strategy version {version_id} not found")
-        return compute_causal_signals(version.template_key, version.params, bars)
+        effective_params = version.params
+        if params_override:
+            merged = {**version.params, **params_override}
+            effective_params = validate_template_params(version.template_key, merged)
+        return compute_causal_signals(version.template_key, effective_params, bars)

@@ -257,6 +257,11 @@ class CreateBacktestRunIn(BaseModel):
     execution_guards: ExecutionGuardsSchema | None = None
     validation_config: ValidationConfigSchema | None = None
     symbol_spec: SymbolSpecOverrideSchema | None = None
+    params_override: dict[str, Any] | None = None
+
+
+class SetRunFavoriteIn(BaseModel):
+    is_favorite: bool
 
 
 class ImportCandlesIn(BaseModel):
@@ -366,6 +371,7 @@ class RiskMetricsOut(BaseModel):
     avg_r: float | None = None
     expectancy_r: float | None = None
     sqn: float | None = None
+    payoff_ratio: float | None = None
     total_swap_usd: float = 0.0
     skipped_risk_too_small_count: int = 0
     spread_blocked_count: int = 0
@@ -396,6 +402,7 @@ class RiskMetricsOut(BaseModel):
             avg_r=_f_opt(m.avg_r),
             expectancy_r=_f_opt(m.expectancy_r),
             sqn=_f_opt(m.sqn),
+            payoff_ratio=_f_opt(m.payoff_ratio),
             total_swap_usd=float(m.total_swap_usd),
             skipped_risk_too_small_count=m.skipped_risk_too_small_count,
             spread_blocked_count=m.spread_blocked_count,
@@ -496,6 +503,9 @@ class BacktestRunSummaryOut(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     data_integrity_passed: bool | None = None
     representative_picks: RepresentativePicksOut | None = None
+    is_favorite: bool = False
+    start_date: datetime | None = None
+    end_date: datetime | None = None
 
     @classmethod
     def from_domain(cls, run: BacktestRun) -> BacktestRunSummaryOut:
@@ -531,6 +541,9 @@ class BacktestRunSummaryOut(BaseModel):
                 if run.representative_picks is None
                 else RepresentativePicksOut.from_domain(run.representative_picks)
             ),
+            is_favorite=run.is_favorite,
+            start_date=run.start_date,
+            end_date=run.end_date,
         )
 
 

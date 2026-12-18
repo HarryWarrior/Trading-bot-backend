@@ -23,6 +23,8 @@ class CreateStrategy:
         params: dict[str, Any],
         description: str | None = None,
         notes: str | None = None,
+        risk_config: dict[str, Any] | None = None,
+        execution_guards: dict[str, Any] | None = None,
     ) -> tuple[UserStrategy, StrategyVersion]:
         clean_name = name.strip()
         if not clean_name or len(clean_name) > 80:
@@ -53,6 +55,8 @@ class CreateStrategy:
             causality_mode="closed_bar",
             notes=(notes.strip() if notes else None) or None,
             created_at=now,
+            risk_config=dict(risk_config) if risk_config is not None else None,
+            execution_guards=dict(execution_guards) if execution_guards is not None else None,
         )
         await self._repository.create_strategy(strategy, version)
         return strategy, version

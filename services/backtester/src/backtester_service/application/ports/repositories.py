@@ -9,7 +9,13 @@ class BacktestRepository(Protocol):
 
     async def get_run(self, user_id: str, run_id: str) -> BacktestRun | None: ...
 
-    async def list_runs(self, user_id: str) -> list[BacktestRun]: ...
+    async def list_runs(
+        self, user_id: str, *, favorites_only: bool = False
+    ) -> list[BacktestRun]: ...
+
+    async def set_favorite(
+        self, user_id: str, run_id: str, is_favorite: bool
+    ) -> BacktestRun | None: ...
 
     async def acquire_lease(
         self,
@@ -58,6 +64,10 @@ class BacktestTradeRepository(Protocol):
     ) -> None: ...
 
     async def list_run_trades(self, user_id: str, run_id: str) -> list[SimulatedTrade]: ...
+
+    async def list_run_trades_page(
+        self, user_id: str, run_id: str, *, page: int, page_size: int
+    ) -> tuple[list[SimulatedTrade], int]: ...
 
     async def get_trade(
         self, user_id: str, run_id: str, trade_number: int

@@ -78,6 +78,8 @@ async def create_strategy(
         params=body.params,
         description=body.description,
         notes=body.notes,
+        risk_config=body.risk_config,
+        execution_guards=body.execution_guards,
     )
     out = StrategyCreatedOut(
         strategy=StrategyOut.from_domain(strategy),
@@ -127,6 +129,8 @@ async def add_version(
         strategy_id=strategy_id,
         params=body.params,
         notes=body.notes,
+        risk_config=body.risk_config,
+        execution_guards=body.execution_guards,
     )
     return ok(
         VersionEnvelope(version=StrategyVersionOut.from_domain(version)),
@@ -221,6 +225,7 @@ async def internal_signals(
         strategy_id=body.strategy_id,
         version_id=body.version_id,
         bars=[b.to_domain() for b in body.bars],
+        params_override=body.params_override,
     )
     return ok(
         InternalSignalsOut(signals=[CausalSignalOut.from_domain(s) for s in signals]),

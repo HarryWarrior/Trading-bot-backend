@@ -56,11 +56,15 @@ class CreateStrategyIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     description: str | None = Field(default=None, max_length=400)
     notes: str | None = Field(default=None, max_length=400)
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
 
 
 class AddVersionIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     notes: str | None = Field(default=None, max_length=400)
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
 
 
 class StrategyOut(BaseModel):
@@ -94,6 +98,8 @@ class StrategyVersionOut(BaseModel):
     causality_mode: str
     notes: str | None
     created_at: datetime
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
 
     @classmethod
     def from_domain(cls, version: StrategyVersion) -> StrategyVersionOut:
@@ -106,6 +112,8 @@ class StrategyVersionOut(BaseModel):
             causality_mode=version.causality_mode,
             notes=version.notes,
             created_at=version.created_at,
+            risk_config=version.risk_config,
+            execution_guards=version.execution_guards,
         )
 
 
@@ -216,6 +224,7 @@ class InternalSignalsIn(BaseModel):
     strategy_id: str = Field(min_length=1)
     version_id: str = Field(min_length=1)
     bars: list[BarIn] = Field(min_length=1, max_length=100_000)
+    params_override: dict[str, Any] | None = None
 
 
 class CausalSignalOut(BaseModel):

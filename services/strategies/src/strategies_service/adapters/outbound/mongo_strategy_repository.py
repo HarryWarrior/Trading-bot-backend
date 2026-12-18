@@ -134,6 +134,8 @@ class MongoStrategyRepository:
             "params": v.params,
             "causality_mode": v.causality_mode,
             "notes": v.notes,
+            "risk_config": v.risk_config,
+            "execution_guards": v.execution_guards,
             "created_at": v.created_at,
             "updated_at": v.created_at,
         }
@@ -163,4 +165,6 @@ class MongoStrategyRepository:
             causality_mode=doc["causality_mode"],
             notes=doc.get("notes"),
             created_at=doc["created_at"],
+            risk_config=doc.get("risk_config"),
+            execution_guards=doc.get("execution_guards"),
         )

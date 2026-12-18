@@ -155,3 +155,90 @@ def test_trailing_slash_collection_routes_do_not_redirect(client: TestClient):
     listed = client.get(f"{BASE}/", headers=auth("alice"), follow_redirects=False)
     assert listed.status_code == 200, listed.text
     assert [s["name"] for s in listed.json()["data"]["items"]] == ["Trailing Slash Strategy"]
+
+
+def test_strategy_version_persists_risk_config_guards_and_internal_signals_override(
+    client: TestClient,
+):
+    risk_cfg = {"sl_mode": "pips", "sl_pips": 25.0, "tp_mode": "rr_multiple", "target_rr": 2.0}
+    guards = {"session_start_utc": 7, "session_end_utc": 17, "max_spread_pips": 2.0}
+    created = client.post(
+        BASE,
+        json={
+            "name": "Guarded Trend",
+            "template_key": "ema_atr_trend",
+            "params": {"fast_period": 5, "slow_period": 12, "atr_period": 4},
+            "risk_config": risk_cfg,
+            "execution_guards": guards,
+        },
+        headers=auth("alice"),
+    )
+    assert created.status_code == 201, created.text
+    strat_id = created.json()["data"]["strategy"]["id"]
+    v1 = created.json()["data"]["version"]
+    assert v1["risk_config"] == risk_cfg
+    assert v1["execution_guards"] == guards
+
+    v2 = client.post(
+        f"{BASE}/{strat_id}/versions",
+        json={
+            "params": {"fast_period": 4, "slow_period": 10, "atr_period": 4},
+            "risk_config": {"sl_mode": "atr_multiple", "sl_atr_mult": 1.8},
+            "execution_guards": {"max_spread_to_sl_ratio": 0.15},
+        },
+        headers=auth("alice"),
+    )
+    assert v2.status_code == 201, v2.text
+    v2_data = v2.json()["data"]["version"]
+    assert v2_data["risk_config"] == {"sl_mode": "atr_multiple", "sl_atr_mult": 1.8}
+    assert v2_data["execution_guards"] == {"max_spread_to_sl_ratio": 0.15}
+
+    resolved = client.get(
+        f"{BASE}/internal/resolve",
+        params={"user_id": "alice", "strategy_id": strat_id, "version_id": v1["id"]},
+        headers={"X-Service-Key": SERVICE_KEY},
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["data"]["version"]["risk_config"] == risk_cfg
+    assert resolved.json()["data"]["version"]["execution_guards"] == guards
+
+    t0 = datetime(2026, 3, 2, 8, 0, tzinfo=UTC)
+    closes = ["1.10500"] * 10 + ["1.10100", "1.09900", "1.10300", "1.10900"]
+    bars = [
+        {
+            "time": (t0 + timedelta(minutes=15 * i)).isoformat().replace("+00:00", "Z"),
+            "open": c,
+            "high": str(float(c) + 0.0005),
+            "low": str(float(c) - 0.0005),
+            "close": c,
+            "volume": 100,
+        }
+        for i, c in enumerate(closes)
+    ]
+    sigs = client.post(
+        f"{BASE}/internal/signals",
+        json={
+            "user_id": "alice",
+            "strategy_id": strat_id,
+            "version_id": v1["id"],
+            "bars": bars,
+            "params_override": {"fast_period": 3, "slow_period": 6},
+        },
+        headers={"X-Service-Key": SERVICE_KEY},
+    )
+    assert sigs.status_code == 200, sigs.text
+    assert any(s["desired_side"] == "BUY" for s in sigs.json()["data"]["signals"])
+
+    bad_sigs = client.post(
+        f"{BASE}/internal/signals",
+        json={
+            "user_id": "alice",
+            "strategy_id": strat_id,
+            "version_id": v1["id"],
+            "bars": bars,
+            "params_override": {"fast_period": 30, "slow_period": 10},
+        },
+        headers={"X-Service-Key": SERVICE_KEY},
+    )
+    assert bad_sigs.status_code == 400
+    assert bad_sigs.json()["error"]["code"] == "INVALID_STRATEGY_PARAMS"

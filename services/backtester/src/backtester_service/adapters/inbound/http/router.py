@@ -20,6 +20,7 @@ from backtester_service.adapters.inbound.http.schemas import (
     RunBenchmarksOut,
     RunCostSensitivityOut,
     RunEnvelope,
+    SetRunFavoriteIn,
     SimulatedTradeOut,
     SyncCandlesIn,
     SyncCandlesOut,
@@ -167,6 +168,7 @@ async def create_backtest_run(
             None if body.validation_config is None else body.validation_config.to_domain()
         ),
         symbol_spec=None if body.symbol_spec is None else body.symbol_spec.to_domain(),
+        params_override=body.params_override,
     )
     if body.run_sync:
         run = await container.execute_job.execute(user.id, run.id)
@@ -183,16 +185,28 @@ async def create_backtest_run(
 @router.get("/runs")
 async def list_runs(
     params: PageParams = Depends(page_params),
+    favorites_only: bool = Query(default=False),
     user: CurrentUser = Depends(_current_user),
     container: Container = Depends(get_container),
 ) -> SuccessResponse[Page[BacktestRunSummaryOut]]:
-    runs = await container.list_runs.execute(user.id)
+    runs = await container.list_runs.execute(user.id, favorites_only=favorites_only)
     paged, total = _paginate(runs, params)
     page = Page[BacktestRunSummaryOut](
         items=[BacktestRunSummaryOut.from_domain(r) for r in paged],
         pagination=build_pagination(params.page, params.page_size, total),
     )
     return ok(page, container.settings.version)
+
+
+@router.patch("/runs/{run_id}/favorite")
+async def set_run_favorite(
+    run_id: str,
+    body: SetRunFavoriteIn,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[RunEnvelope]:
+    run = await container.set_run_favorite.execute(user.id, run_id, body.is_favorite)
+    return ok(RunEnvelope(run=BacktestRunDetailOut.from_domain(run)), container.settings.version)
 
 
 @router.get("/runs/{run_id}")
@@ -212,8 +226,12 @@ async def list_run_trades(
     user: CurrentUser = Depends(_current_user),
     container: Container = Depends(get_container),
 ) -> SuccessResponse[Page[SimulatedTradeOut]]:
-    trades = await container.list_run_trades.execute(user.id, run_id)
-    paged, total = _paginate(trades, params)
+    paged, total = await container.list_run_trades.execute_page(
+        user.id,
+        run_id,
+        page=params.page,
+        page_size=params.page_size,
+    )
     page = Page[SimulatedTradeOut](
         items=[SimulatedTradeOut.from_domain(t) for t in paged],
         pagination=build_pagination(params.page, params.page_size, total),

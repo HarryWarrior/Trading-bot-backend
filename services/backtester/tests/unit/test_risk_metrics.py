@@ -203,3 +203,42 @@ def test_r_multiple_metrics_sqn_and_representative_picks():
     assert picks.winning_tp == 1
     assert picks.losing_sl == 3
     assert picks.signal_close == 4
+
+
+def test_payoff_ratio_computation_and_edge_cases():
+    initial = Decimal("5000.00")
+    curve = [
+        EquityPoint(time=T0, balance=initial, equity=initial, drawdown_pct=Decimal("0")),
+        EquityPoint(
+            time=T0 + timedelta(days=2),
+            balance=Decimal("5100.00"),
+            equity=Decimal("5100.00"),
+            drawdown_pct=Decimal("0"),
+        ),
+    ]
+    # Wins: 100.00, 50.00 -> avg_win = 75.00
+    # Losses: -30.00, -20.00 -> avg_loss = 25.00 -> payoff_ratio = 3.00
+    mixed = [_trade(1, "100.00"), _trade(2, "50.00"), _trade(3, "-30.00"), _trade(4, "-20.00")]
+    m_mixed = compute_risk_metrics(initial, curve, mixed)
+    assert m_mixed.payoff_ratio == Decimal("3.00")
+
+    # Rounding ROUND_HALF_UP check: avg_win = 10.05, avg_loss = 4.00 -> 2.5125 -> 2.51;
+    # avg_win = 1.00, avg_loss = 0.08 -> 12.50; avg_win = 1.015? Use 10.00 / 8.00 = 1.25;
+    # Use 5.00 / 4.00 = 1.25; 1.005: 201 / 200 -> 1.005 -> 1.01
+    half_up = [_trade(1, "201.00"), _trade(2, "-200.00")]
+    assert compute_risk_metrics(initial, curve, half_up).payoff_ratio == Decimal("1.01")
+
+    # All wins -> None
+    all_wins = [_trade(1, "50.00"), _trade(2, "25.00")]
+    assert compute_risk_metrics(initial, curve, all_wins).payoff_ratio is None
+
+    # All losses -> None
+    all_losses = [_trade(1, "-50.00"), _trade(2, "-25.00")]
+    assert compute_risk_metrics(initial, curve, all_losses).payoff_ratio is None
+
+    # Break-even trade only (gross_loss == 0) -> None
+    breakeven_only = [_trade(1, "50.00"), _trade(2, "0.00")]
+    assert compute_risk_metrics(initial, curve, breakeven_only).payoff_ratio is None
+
+    # Zero trades -> None
+    assert compute_risk_metrics(initial, curve, []).payoff_ratio is None

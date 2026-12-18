@@ -84,6 +84,12 @@ def compute_risk_metrics(
         else Decimal("0.00")
     )
     profit_factor = (gross_profit / gross_loss).quantize(_CENT) if gross_loss > 0 else None
+    payoff_ratio: Decimal | None = None
+    if wins and losses and gross_loss > 0:
+        avg_win = gross_profit / Decimal(len(wins))
+        avg_loss = gross_loss / Decimal(len(losses))
+        if avg_loss > 0:
+            payoff_ratio = (avg_win / avg_loss).quantize(_CENT, rounding=ROUND_HALF_UP)
     expectancy = (net_profit / Decimal(total)).quantize(_CENT) if total > 0 else Decimal("0.00")
 
     max_dd_usd = Decimal("0.00")
@@ -209,6 +215,7 @@ def compute_risk_metrics(
         avg_r=avg_r,
         expectancy_r=expectancy_r,
         sqn=sqn,
+        payoff_ratio=payoff_ratio,
         total_swap_usd=resolved_swap,
         skipped_risk_too_small_count=skipped_risk_too_small_count,
         spread_blocked_count=spread_blocked_count,

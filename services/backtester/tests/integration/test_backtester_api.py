@@ -48,7 +48,12 @@ class StubStrategyGateway:
         }
 
     async def compute_signals(
-        self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+        self,
+        user_id: str,
+        strategy_id: str,
+        version_id: str,
+        bars: list[Bar],
+        params_override=None,
     ) -> list[CausalSignal]:
         return [
             CausalSignal(
@@ -466,3 +471,182 @@ async def test_spec010_benchmarks_cost_sensitivity_and_lazy_trade_context_e2e(mo
         assert (
             await client.get(f"{BASE}/runs/{run_id}/trades/9999/context", headers=auth("alice"))
         ).status_code == 404
+
+
+async def test_favorites_pagination_payoff_ratio_and_params_override_e2e(mongo_db):
+    from backtester_service.adapters.outbound.mongo_repositories import (
+        MongoBacktestBenchmarkRepository,
+        MongoBacktestTradeRepository,
+    )
+
+    class CapturingStrategyGateway(StubStrategyGateway):
+        def __init__(self) -> None:
+            self.last_params_override = None
+
+        async def compute_signals(
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
+        ) -> list[CausalSignal]:
+            self.last_params_override = params_override
+            return [
+                CausalSignal(
+                    bar_index=i,
+                    time=b.time,
+                    desired_side="BUY" if i % 4 == 0 else "SELL" if i % 4 == 2 else None,
+                    volume_lots=Decimal("0.10"),
+                    sl_distance=Decimal("0.0005"),
+                    tp_distance=Decimal("0.0010"),
+                )
+                for i, b in enumerate(bars)
+            ]
+
+    runs_repo = MongoBacktestRepository(mongo_db)
+    candles_repo = MongoCandleRepository(mongo_db)
+    trades_repo = MongoBacktestTradeRepository(mongo_db)
+    benchmarks_repo = MongoBacktestBenchmarkRepository(mongo_db)
+    await runs_repo.create_indexes()
+    await candles_repo.create_indexes()
+    await trades_repo.create_indexes()
+    await benchmarks_repo.create_indexes()
+
+    gateway = CapturingStrategyGateway()
+    app = create_app(
+        _make_settings(),
+        runs=runs_repo,
+        candles=candles_repo,
+        trades_repo=trades_repo,
+        benchmarks_repo=benchmarks_repo,
+        strategies=gateway,
+        market_source=StubBridgeMarketSource(),
+    )
+
+    t0 = datetime(2026, 2, 2, 0, 0, tzinfo=UTC)
+    bars = []
+    for i in range(40):
+        step = Decimal("0.0002") if i % 3 != 0 else Decimal("-0.0008")
+        base_price = Decimal("1.1000") + step * (i % 5)
+        bars.append(
+            Bar(
+                time=t0 + timedelta(hours=i),
+                open=base_price,
+                high=base_price + Decimal("0.0012"),
+                low=base_price - Decimal("0.0012"),
+                close=base_price + Decimal("0.0003"),
+                volume=100 + i,
+                spread_points=10,
+            )
+        )
+    await candles_repo.upsert_candles("alice", "EURUSD", "H1", bars)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        r1 = await client.post(
+            f"{BASE}/runs",
+            json={
+                "strategy_id": "strat-1",
+                "symbol": "EURUSD",
+                "timeframe": "H1",
+                "initial_balance": "5000.00",
+                "start_date": "2026-02-02T00:00:00Z",
+                "end_date": "2026-02-04T00:00:00Z",
+                "run_sync": True,
+                "params_override": {"fast_period": 3},
+            },
+            headers=auth("alice"),
+        )
+        assert r1.status_code == 201, r1.text
+        run1 = r1.json()["data"]["run"]
+        run1_id = run1["id"]
+        assert run1["params"] == {"fast_period": 3, "slow_period": 12}
+        assert gateway.last_params_override == {"fast_period": 3, "slow_period": 12}
+        assert run1["is_favorite"] is False
+        assert run1["start_date"] is not None
+        assert run1["end_date"] is not None
+        assert "payoff_ratio" in run1["metrics"]
+
+        r2 = await client.post(
+            f"{BASE}/runs",
+            json={
+                "strategy_id": "strat-1",
+                "symbol": "EURUSD",
+                "timeframe": "H1",
+                "initial_balance": "5000.00",
+                "run_sync": True,
+            },
+            headers=auth("alice"),
+        )
+        assert r2.status_code == 201
+        run2_id = r2.json()["data"]["run"]["id"]
+
+        # DB-level pagination on trades
+        page1 = await client.get(
+            f"{BASE}/runs/{run1_id}/trades",
+            params={"page": 1, "page_size": 2},
+            headers=auth("alice"),
+        )
+        assert page1.status_code == 200
+        p1_data = page1.json()["data"]
+        assert len(p1_data["items"]) <= 2
+        assert p1_data["pagination"]["page"] == 1
+        assert p1_data["pagination"]["page_size"] == 2
+        total_trades = p1_data["pagination"]["total_items"]
+        assert total_trades >= 3
+        assert p1_data["items"][0]["trade_number"] == 1
+        assert p1_data["items"][1]["trade_number"] == 2
+
+        page2 = await client.get(
+            f"{BASE}/runs/{run1_id}/trades",
+            params={"page": 2, "page_size": 2},
+            headers=auth("alice"),
+        )
+        assert page2.status_code == 200
+        assert page2.json()["data"]["items"][0]["trade_number"] == 3
+
+        # Favorite toggle + favorites_only filter + cross-tenant 404
+        fav = await client.patch(
+            f"{BASE}/runs/{run1_id}/favorite",
+            json={"is_favorite": True},
+            headers=auth("alice"),
+        )
+        assert fav.status_code == 200, fav.text
+        assert fav.json()["data"]["run"]["is_favorite"] is True
+
+        assert (
+            await client.patch(
+                f"{BASE}/runs/{run1_id}/favorite",
+                json={"is_favorite": True},
+                headers=auth("bob"),
+            )
+        ).status_code == 404
+
+        all_listed = await client.get(f"{BASE}/runs", headers=auth("alice"))
+        assert all_listed.status_code == 200
+        all_items = all_listed.json()["data"]["items"]
+        assert {item["id"] for item in all_items} == {run1_id, run2_id}
+        summary_by_id = {item["id"]: item for item in all_items}
+        assert summary_by_id[run1_id]["is_favorite"] is True
+        assert summary_by_id[run1_id]["start_date"] is not None
+        assert summary_by_id[run1_id]["end_date"] is not None
+
+        fav_listed = await client.get(
+            f"{BASE}/runs",
+            params={"favorites_only": "true"},
+            headers=auth("alice"),
+        )
+        assert fav_listed.status_code == 200
+        fav_items = fav_listed.json()["data"]["items"]
+        assert [item["id"] for item in fav_items] == [run1_id]
+
+        # Legacy doc hydration without is_favorite / payoff_ratio
+        await mongo_db["backtest_runs"].update_one(
+            {"_id": run2_id},
+            {"$unset": {"is_favorite": "", "metrics.payoff_ratio": ""}},
+        )
+        legacy_fetched = await client.get(f"{BASE}/runs/{run2_id}", headers=auth("alice"))
+        assert legacy_fetched.status_code == 200
+        assert legacy_fetched.json()["data"]["run"]["is_favorite"] is False
+        assert legacy_fetched.json()["data"]["run"]["metrics"]["payoff_ratio"] is None

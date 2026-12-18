@@ -66,9 +66,14 @@ class StrategiesHttpGateway:
         return resp.json()["data"]["version"]
 
     async def compute_signals(
-        self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+        self,
+        user_id: str,
+        strategy_id: str,
+        version_id: str,
+        bars: list[Bar],
+        params_override: dict[str, Any] | None = None,
     ) -> list[CausalSignal]:
-        payload = {
+        payload: dict[str, Any] = {
             "user_id": user_id,
             "strategy_id": strategy_id,
             "version_id": version_id,
@@ -85,11 +90,16 @@ class StrategiesHttpGateway:
                 for b in bars
             ],
         }
+        if params_override is not None:
+            payload["params_override"] = params_override
         try:
             async with self._client() as client:
                 resp = await client.post("/api/v1/strategies/internal/signals", json=payload)
         except httpx.HTTPError as exc:
             raise UpstreamUnavailable(f"strategies service unavailable: {exc}") from exc
+        if resp.status_code in (400, 404, 422):
+            detail = resp.json().get("error", {}).get("message", "Invalid strategy parameters")
+            raise InvalidBacktestRequest(detail)
         if resp.status_code != 200:
             raise UpstreamUnavailable(f"strategies signals failed with HTTP {resp.status_code}")
         raw_signals = resp.json()["data"]["signals"]

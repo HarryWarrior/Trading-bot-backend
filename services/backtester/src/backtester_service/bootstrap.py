@@ -47,6 +47,7 @@ from backtester_service.application.use_cases.runs import (
     ListRuns,
     ListRunTrades,
     RunBacktest,
+    SetRunFavorite,
 )
 from backtester_service.settings import BacktesterSettings
 from trading_shared.mongo import create_mongo_client
@@ -63,6 +64,7 @@ class Container:
     run_backtest: RunBacktest
     execute_job: ExecuteBacktestJob
     list_runs: ListRuns
+    set_run_favorite: SetRunFavorite
     get_run: GetRun
     list_run_trades: ListRunTrades
     get_run_benchmarks: GetRunBenchmarks
@@ -148,6 +150,7 @@ def build_container(
             benchmarks_repo=benchmarks_repo,
         ),
         list_runs=ListRuns(runs),
+        set_run_favorite=SetRunFavorite(runs),
         get_run=GetRun(runs),
         list_run_trades=ListRunTrades(runs, trades_repo),
         get_run_benchmarks=GetRunBenchmarks(runs, benchmarks_repo),

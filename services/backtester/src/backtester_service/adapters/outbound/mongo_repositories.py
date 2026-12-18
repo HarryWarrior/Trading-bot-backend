@@ -85,6 +85,7 @@ def _metrics_to_doc(m: RiskMetrics | None) -> dict[str, Any] | None:
         "avg_r": _d128(m.avg_r),
         "expectancy_r": _d128(m.expectancy_r),
         "sqn": _d128(m.sqn),
+        "payoff_ratio": _d128(m.payoff_ratio),
         "total_swap_usd": Decimal128(m.total_swap_usd),
         "skipped_risk_too_small_count": m.skipped_risk_too_small_count,
         "spread_blocked_count": m.spread_blocked_count,
@@ -118,6 +119,7 @@ def _metrics_from_doc(m: dict[str, Any] | None) -> RiskMetrics | None:
         avg_r=_dec(m.get("avg_r")),
         expectancy_r=_dec(m.get("expectancy_r")),
         sqn=_dec(m.get("sqn")),
+        payoff_ratio=_dec(m.get("payoff_ratio")),
         total_swap_usd=_dec(m.get("total_swap_usd")) or Decimal("0.00"),
         skipped_risk_too_small_count=int(m.get("skipped_risk_too_small_count", 0)),
         spread_blocked_count=int(m.get("spread_blocked_count", 0)),
@@ -386,6 +388,14 @@ class MongoBacktestRepository:
                     ],
                     name="user_strategy_created_idx",
                 ),
+                IndexModel(
+                    [
+                        ("user_id", ASCENDING),
+                        ("is_favorite", ASCENDING),
+                        ("created_at", DESCENDING),
+                    ],
+                    name="user_favorite_created_idx",
+                ),
             ],
         )
 
@@ -396,9 +406,22 @@ class MongoBacktestRepository:
         doc = await self._col.find_one({"_id": run_id, "user_id": user_id})
         return None if doc is None else self._to_domain(doc)
 
-    async def list_runs(self, user_id: str) -> list[BacktestRun]:
-        cursor = self._col.find({"user_id": user_id}).sort("created_at", DESCENDING)
+    async def list_runs(self, user_id: str, *, favorites_only: bool = False) -> list[BacktestRun]:
+        query: dict[str, Any] = {"user_id": user_id}
+        if favorites_only:
+            query["is_favorite"] = True
+        cursor = self._col.find(query).sort("created_at", DESCENDING)
         return [self._to_domain(doc) async for doc in cursor]
+
+    async def set_favorite(
+        self, user_id: str, run_id: str, is_favorite: bool
+    ) -> BacktestRun | None:
+        doc = await self._col.find_one_and_update(
+            {"_id": run_id, "user_id": user_id},
+            {"$set": {"is_favorite": is_favorite, "updated_at": datetime.now(UTC)}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return None if doc is None else self._to_domain(doc)
 
     async def acquire_lease(
         self,
@@ -529,6 +552,7 @@ class MongoBacktestRepository:
             "representative_picks": picks_doc,
             "is_metrics": _metrics_to_doc(run.is_metrics),
             "oos_metrics": _metrics_to_doc(run.oos_metrics),
+            "is_favorite": run.is_favorite,
         }
 
     @staticmethod
@@ -592,6 +616,7 @@ class MongoBacktestRepository:
             representative_picks=picks,
             is_metrics=_metrics_from_doc(doc.get("is_metrics")),
             oos_metrics=_metrics_from_doc(doc.get("oos_metrics")),
+            is_favorite=bool(doc.get("is_favorite", False)),
         )
 
 
@@ -641,6 +666,21 @@ class MongoBacktestTradeRepository:
             "trade_number", ASCENDING
         )
         return [_trade_from_doc(doc) async for doc in cursor]
+
+    async def list_run_trades_page(
+        self, user_id: str, run_id: str, *, page: int, page_size: int
+    ) -> tuple[list[SimulatedTrade], int]:
+        query = {"user_id": user_id, "run_id": run_id}
+        total = await self._col.count_documents(query)
+        if total == 0:
+            return [], 0
+        cursor = (
+            self._col.find(query)
+            .sort("trade_number", ASCENDING)
+            .skip((page - 1) * page_size)
+            .limit(page_size)
+        )
+        return [_trade_from_doc(doc) async for doc in cursor], total
 
     async def get_trade(
         self, user_id: str, run_id: str, trade_number: int

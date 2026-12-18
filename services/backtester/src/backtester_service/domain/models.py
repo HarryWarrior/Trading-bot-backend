@@ -329,6 +329,7 @@ class RiskMetrics:
     avg_r: Decimal | None = None
     expectancy_r: Decimal | None = None
     sqn: Decimal | None = None
+    payoff_ratio: Decimal | None = None
     total_swap_usd: Decimal = Decimal("0.00")
     skipped_risk_too_small_count: int = 0
     spread_blocked_count: int = 0
@@ -522,3 +523,4 @@ class BacktestRun:
     representative_picks: RepresentativePicks | None = None
     is_metrics: RiskMetrics | None = None
     oos_metrics: RiskMetrics | None = None
+    is_favorite: bool = False
