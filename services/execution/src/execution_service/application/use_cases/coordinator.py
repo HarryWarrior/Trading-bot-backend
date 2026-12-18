@@ -24,9 +24,9 @@ from execution_service.application.use_cases.demo_pipeline import (
     parse_execution_guards,
     parse_risk_config,
 )
+from execution_service.application.use_cases.demo_step import step_broker_demo
 from execution_service.domain.circuit_breaker import (
     assess_data_quality,
-    assess_data_quality_for_timeframe,
 )
 from execution_service.domain.deployment import Deployment, DeploymentMode, DeploymentStatus
 from execution_service.domain.errors import (
@@ -44,6 +44,7 @@ from execution_service.domain.kill_switch import KillSwitchState
 from execution_service.domain.ledger import SessionRecord, verify_ledger_chain
 from execution_service.domain.mandate import Mandate, build_consent_token_sha256
 from execution_service.domain.models import PendingCommandRef
+from execution_service.domain.position_manager import PositionManagementState
 from execution_service.domain.preflight import (
     compute_required_warmup_bars,
     extract_required_htf_timeframes,
@@ -413,6 +414,7 @@ class StepDeployment:
         ids: IdGenerator,
         *,
         max_stale_seconds: int = 300,
+        audit: AuditRecorder | None = None,
     ) -> None:
         self._store = store
         self._strategies = strategies
@@ -421,6 +423,7 @@ class StepDeployment:
         self._clock = clock
         self._ids = ids
         self._max_stale_seconds = max_stale_seconds
+        self._audit = audit or NoOpAuditRecorder()
 
     async def execute(self, user_id: str, deployment_id: str) -> StepResult:
         dep = await self._store.get_deployment(user_id, deployment_id)
@@ -440,6 +443,22 @@ class StepDeployment:
         if dep.circuit_breaker.is_open(now):
             raise BrokerUnavailable("Circuit breaker open after repeated broker errors")
 
+        if dep.mode == DeploymentMode.BROKER_DEMO:
+            updated, executed, clamps = await step_broker_demo(
+                dep=dep,
+                user_id=user_id,
+                now=now,
+                store=self._store,
+                strategies=self._strategies,
+                feed=self._feed,
+                broker=self._broker,
+                ids=self._ids,
+                audit=self._audit,
+            )
+            return StepResult(
+                deployment=updated, executed_orders=executed, clamps=clamps, mismatches=[]
+            )
+
         broker_symbol = dep.effective_broker_symbol
         context = await self._feed.load_context(
             user_id, dep.account_ref, broker_symbol, dep.timeframe
@@ -449,18 +468,7 @@ class StepDeployment:
             if context.quote is not None
             else (context.bars[-1].time if context.bars else None)
         )
-        if dep.mode == DeploymentMode.BROKER_DEMO:
-            dq = assess_data_quality_for_timeframe(
-                latest_tick_time=context.quote.tick_time if context.quote is not None else None,
-                latest_bar_time=context.bars[-1].time if context.bars else None,
-                timeframe=dep.timeframe,
-                now=now,
-                market_open=context.quote.market_open if context.quote is not None else True,
-            )
-            if dq.market_closed:
-                return StepResult(deployment=dep, executed_orders=0, clamps=[], mismatches=[])
-        else:
-            dq = assess_data_quality(latest_ts, now, max_stale_seconds=self._max_stale_seconds)
+        dq = assess_data_quality(latest_ts, now, max_stale_seconds=self._max_stale_seconds)
         if dq.is_stale or not context.bars:
             await self._store.append_event(
                 record_id=self._ids.new_id(),
@@ -720,13 +728,18 @@ class ReconcileDeployment:
         self._ids = ids
 
     async def execute(
-        self, user_id: str, deployment_id: str
+        self,
+        user_id: str,
+        deployment_id: str,
+        *,
+        settle_broker_closures: bool = False,
     ) -> tuple[Deployment, list[BookMismatch]]:
         dep = await self._store.get_deployment(user_id, deployment_id)
         if dep is None:
             raise DeploymentNotFound(f"Deployment {deployment_id} not found")
         now = self._clock.now()
         positions = list(dep.open_positions)
+        pos_states = list(dep.position_states)
         remaining_pending: list[PendingCommandRef] = []
         get_cmd = getattr(self._broker, "get_command", None)
         paper_trades_count = dep.paper_trades_count
@@ -739,12 +752,14 @@ class ReconcileDeployment:
                 remaining_pending.append(pc)
                 continue
             if cmd_res.status == "ACKED_DONE" and pc.action == "FLATTEN_ALL":
-                positions = []
                 if dep.mode == DeploymentMode.BROKER_DEMO:
-                    paper_trades_count += len(dep.open_positions)
+                    paper_trades_count += len(positions)
+                positions = []
+                pos_states = []
                 continue
             if cmd_res.status == "ACKED_DONE" and pc.action == "CLOSE_POSITION":
                 positions = [p for p in positions if p.position_ticket != pc.position_ticket]
+                pos_states = [ps for ps in pos_states if ps.position_ticket != pc.position_ticket]
                 if dep.mode == DeploymentMode.BROKER_DEMO:
                     paper_trades_count += 1
                 await self._store.append_event(
@@ -766,19 +781,44 @@ class ReconcileDeployment:
                     replace(p, sl=pc.sl, tp=pc.tp) if p.position_ticket == pc.position_ticket else p
                     for p in positions
                 ]
+                pos_states = [
+                    replace(ps, current_sl=pc.sl, current_tp=pc.tp)
+                    if ps.position_ticket == pc.position_ticket
+                    else ps
+                    for ps in pos_states
+                ]
                 continue
             if cmd_res.status == "ACKED_DONE" and cmd_res.position_ticket is not None:
+                entry_px = cmd_res.fill_price or Decimal("0")
                 positions.append(
                     ExpectedPositionView(
                         position_ticket=cmd_res.position_ticket,
                         symbol=pc.symbol,
                         side=pc.side,
                         volume_lots=pc.volume_lots,
-                        entry_price=cmd_res.fill_price or Decimal("0"),
+                        entry_price=entry_px,
                         sl=pc.sl,
                         tp=pc.tp,
                     )
                 )
+                if not any(ps.position_ticket == cmd_res.position_ticket for ps in pos_states):
+                    risk_dist = (
+                        abs(entry_px - pc.sl) if pc.sl is not None and entry_px > 0 else None
+                    )
+                    pos_states.append(
+                        PositionManagementState(
+                            deployment_id=dep.id,
+                            position_ticket=cmd_res.position_ticket,
+                            symbol=pc.symbol,
+                            side=pc.side,
+                            entry_price=entry_px,
+                            initial_sl=pc.sl,
+                            initial_risk_dist=risk_dist,
+                            current_sl=pc.sl,
+                            current_tp=pc.tp,
+                            updated_at=now,
+                        )
+                    )
                 await self._store.append_event(
                     record_id=self._ids.new_id(),
                     user_id=user_id,
@@ -795,6 +835,7 @@ class ReconcileDeployment:
                 reconciling = replace(
                     dep.mark_reconciling(cmd_res.message or "Ambiguous EA ack", now),
                     open_positions=tuple(positions),
+                    position_states=tuple(pos_states),
                     pending_commands=tuple(remaining_pending),
                 )
                 await self._store.save_deployment(reconciling)
@@ -818,6 +859,32 @@ class ReconcileDeployment:
                 )
 
         actual = await self._broker.list_open_positions(user_id, dep.account_ref)
+        if settle_broker_closures and dep.mode == DeploymentMode.BROKER_DEMO:
+            actual_tickets = {a.ticket for a in actual}
+            still_open: list[ExpectedPositionView] = []
+            for p in positions:
+                if p.position_ticket in actual_tickets:
+                    still_open.append(p)
+                else:
+                    paper_trades_count += 1
+                    pos_states = [
+                        ps for ps in pos_states if ps.position_ticket != p.position_ticket
+                    ]
+                    await self._store.append_event(
+                        record_id=self._ids.new_id(),
+                        user_id=user_id,
+                        deployment_id=dep.id,
+                        event_type="POSITION_CLOSED",
+                        payload={
+                            "mode": dep.mode.value,
+                            "command_id": f"broker-close:{p.position_ticket}",
+                            "position_ticket": p.position_ticket,
+                            "reason": "BROKER_SL_TP_OR_EXTERNAL_CLOSE",
+                        },
+                        created_at=now,
+                    )
+            positions = still_open
+
         mismatches = reconcile_positions(
             positions,
             actual,
@@ -828,6 +895,7 @@ class ReconcileDeployment:
             halted = replace(
                 dep.halt("BookMismatch detected during reconciliation", now),
                 open_positions=tuple(positions),
+                position_states=tuple(pos_states),
                 pending_commands=tuple(remaining_pending),
                 paper_trades_count=paper_trades_count,
                 has_unresolved_mismatch=True,
@@ -861,6 +929,7 @@ class ReconcileDeployment:
                 else dep.status
             ),
             open_positions=tuple(positions),
+            position_states=tuple(pos_states),
             pending_commands=tuple(remaining_pending),
             paper_trades_count=paper_trades_count,
             has_unresolved_mismatch=False,

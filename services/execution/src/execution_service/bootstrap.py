@@ -12,6 +12,8 @@ from execution_service.adapters.outbound.http_gateways import (
     Mt5BridgeBrokerGateway,
     StrategiesHttpGateway,
 )
+from execution_service.adapters.outbound.memory_repositories import InMemoryLeaseRepository
+from execution_service.adapters.outbound.mongo_leases import MongoLeaseRepository
 from execution_service.adapters.outbound.mongo_repositories import MongoExecutionStore
 from execution_service.adapters.outbound.paper_broker import PaperBrokerGateway
 from execution_service.adapters.outbound.system_clock import SystemClock
@@ -22,6 +24,7 @@ from execution_service.application.ports.execution_ports import (
     Clock,
     ExecutionStore,
     IdGenerator,
+    LeaseRepository,
     MarketDataFeed,
     StrategyGateway,
 )
@@ -44,6 +47,7 @@ from execution_service.application.use_cases.coordinator import (
     TriggerKillSwitch,
 )
 from execution_service.application.use_cases.quote_hub import QuoteHub
+from execution_service.application.use_cases.runner import ExecutionRunnerLoop
 from execution_service.settings import ExecutionSettings
 from trading_shared.audit import AuditRecorder, build_audit_recorder
 from trading_shared.mongo import create_mongo_client
@@ -54,6 +58,7 @@ class Container:
     settings: ExecutionSettings
     mongo_client: AsyncIOMotorClient | None
     store: ExecutionStore
+    leases: LeaseRepository
     quote_hub: QuoteHub
     paper_broker: BrokerGateway
     live_broker: BrokerGateway
@@ -71,6 +76,7 @@ class Container:
     step_live: StepDeployment
     reconcile_paper: ReconcileDeployment
     reconcile_live: ReconcileDeployment
+    runner_loop: ExecutionRunnerLoop
     kill_switch: TriggerKillSwitch
     list_deployments: ListDeployments
     get_deployment: GetDeployment
@@ -90,6 +96,9 @@ class Container:
         create = getattr(self.store, "create_indexes", None)
         if create is not None:
             await create()
+        lease_create = getattr(self.leases, "create_indexes", None)
+        if lease_create is not None:
+            await lease_create()
 
     def close(self) -> None:
         if self.mongo_client is not None:
@@ -100,6 +109,7 @@ def build_container(
     settings: ExecutionSettings,
     *,
     store: ExecutionStore | None = None,
+    leases: LeaseRepository | None = None,
     strategies: StrategyGateway | None = None,
     backtester: BacktesterGateway | None = None,
     feed: MarketDataFeed | None = None,
@@ -115,6 +125,10 @@ def build_container(
         client = create_mongo_client(settings.mongodb_url)
         db = client[settings.database_name]
         store = MongoExecutionStore(db)
+        if leases is None:
+            leases = MongoLeaseRepository(db)
+    elif leases is None:
+        leases = InMemoryLeaseRepository()
     quote_hub = quote_hub or QuoteHub()
     strategies = strategies or StrategiesHttpGateway(
         settings.strategies_url,
@@ -144,10 +158,33 @@ def build_container(
         settings.audit_url,
         settings.audit_service_key.get_secret_value() if settings.audit_service_key else None,
     )
+    step_live = StepDeployment(
+        store,
+        strategies,
+        feed,
+        live_broker,
+        clock,
+        ids,
+        max_stale_seconds=settings.max_quote_stale_seconds,
+        audit=recorder,
+    )
+    reconcile_live = ReconcileDeployment(store, live_broker, clock, ids)
+    runner_loop = ExecutionRunnerLoop(
+        store=store,
+        leases=leases,
+        step_deployment=step_live,
+        reconcile_deployment=reconcile_live,
+        broker=live_broker,
+        clock=clock,
+        ids=ids,
+        audit=recorder,
+        tick_seconds=settings.runner_tick_seconds,
+    )
     return Container(
         settings=settings,
         mongo_client=client,
         store=store,
+        leases=leases,
         quote_hub=quote_hub,
         paper_broker=paper_broker,
         live_broker=live_broker,
@@ -175,18 +212,12 @@ def build_container(
             clock,
             ids,
             max_stale_seconds=settings.max_quote_stale_seconds,
+            audit=recorder,
         ),
-        step_live=StepDeployment(
-            store,
-            strategies,
-            feed,
-            live_broker,
-            clock,
-            ids,
-            max_stale_seconds=settings.max_quote_stale_seconds,
-        ),
+        step_live=step_live,
         reconcile_paper=ReconcileDeployment(store, paper_broker, clock, ids),
-        reconcile_live=ReconcileDeployment(store, live_broker, clock, ids),
+        reconcile_live=reconcile_live,
+        runner_loop=runner_loop,
         kill_switch=TriggerKillSwitch(store, live_broker, clock, ids, audit=recorder),
         list_deployments=ListDeployments(store),
         get_deployment=GetDeployment(store),

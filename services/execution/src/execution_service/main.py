@@ -60,9 +60,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await container.create_indexes()
+        if settings.runner_enabled:
+            container.runner_loop.start()
         try:
             yield
         finally:
+            if settings.runner_enabled:
+                await container.runner_loop.stop()
             container.close()
 
     app = FastAPI(

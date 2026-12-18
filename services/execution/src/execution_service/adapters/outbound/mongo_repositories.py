@@ -50,6 +50,10 @@ class MongoExecutionStore:
                     [("user_id", ASCENDING), ("created_at", DESCENDING)],
                     name="user_created_idx",
                 ),
+                IndexModel(
+                    [("status", ASCENDING)],
+                    name="status_idx",
+                ),
             ],
         )
         await ensure_indexes(
@@ -90,6 +94,19 @@ class MongoExecutionStore:
 
     async def list_deployments(self, user_id: str) -> list[Deployment]:
         cursor = self._deployments.find({"user_id": user_id}).sort("created_at", DESCENDING)
+        return [self._dep_from_doc(doc) async for doc in cursor]
+
+    async def list_active_deployments(self) -> list[Deployment]:
+        cursor = self._deployments.find(
+            {
+                "status": {
+                    "$in": [
+                        DeploymentStatus.DEMO_RUNNING.value,
+                        DeploymentStatus.LIVE_RUNNING.value,
+                    ]
+                }
+            }
+        )
         return [self._dep_from_doc(doc) async for doc in cursor]
 
     async def save_mandate(self, mandate: Mandate) -> None:
