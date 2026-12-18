@@ -117,6 +117,8 @@ class StrategiesHttpGateway:
                 ),
                 reason=s.get("reason", ""),
                 context=dict(s.get("context", {})),
+                exit_long=bool(s.get("exit_long", False)),
+                exit_short=bool(s.get("exit_short", False)),
             )
             for s in raw_signals
         ]

@@ -219,6 +219,16 @@ def _evaluate_intrabar_exit(
     return None
 
 
+def _resolve_atr_value(pending: CausalSignal, atr_prev: Decimal) -> Decimal:
+    raw_ctx_atr = pending.context.get("atr")
+    if raw_ctx_atr is not None and raw_ctx_atr != "":
+        try:
+            return Decimal(raw_ctx_atr)
+        except Exception:
+            pass
+    return atr_prev
+
+
 def _resolve_sl_tp_distances(
     pending: CausalSignal,
     risk_config: RiskConfig | None,
@@ -228,16 +238,7 @@ def _resolve_sl_tp_distances(
     if risk_config is None:
         return pending.sl_distance, pending.tp_distance
 
-    # Prefer strategy-computed ATR context from bar t-1 if present, else simulator causal ATR
-    atr_val = atr_prev
-    raw_ctx_atr = pending.context.get("atr")
-    if raw_ctx_atr:
-        try:
-            parsed = Decimal(raw_ctx_atr)
-            if parsed > 0:
-                atr_val = parsed
-        except Exception:
-            pass
+    atr_val = _resolve_atr_value(pending, atr_prev)
 
     sl_dist: Decimal | None = pending.sl_distance
     if risk_config.sl_mode == "pips" and risk_config.sl_pips is not None:
@@ -475,9 +476,15 @@ def run_causal_simulation(
         exposed_this_bar = pos is not None
 
         # 1. Execute signal generated at t - 1 close at bar t open.
-        if pending is not None and pending.desired_side in ("BUY", "SELL"):
-            desired = pending.desired_side
-            if pos is not None and desired != pos.side:
+        if pending is not None:
+            pending_exit_long = pending.exit_long or pending.context.get("exit_long") == "true"
+            pending_exit_short = pending.exit_short or pending.context.get("exit_short") == "true"
+            desired = pending.desired_side if pending.desired_side in ("BUY", "SELL") else None
+
+            if pos is not None and (
+                (pos.side == "BUY" and (pending_exit_long or desired == "SELL"))
+                or (pos.side == "SELL" and (pending_exit_short or desired == "BUY"))
+            ):
                 exit_px = (
                     bar.open - half_spread - slippage
                     if pos.side == "BUY"
@@ -499,54 +506,62 @@ def run_causal_simulation(
 
             if pos is None and desired in ("BUY", "SELL"):
                 atr_prev = atrs[idx - 1] if idx > 0 else atrs[0]
-                sl_dist, tp_dist = _resolve_sl_tp_distances(
-                    pending, config.risk_config, spec, atr_prev
-                )
-                session_blocked, spread_blocked = _is_entry_blocked_by_guards(
-                    bar, config.execution_guards, config, spec, sl_dist
-                )
-                if spread_blocked:
-                    spread_blocked_count += 1
-                elif not session_blocked:
-                    lots = _resolve_position_lots(
-                        pending, config.risk_config, spec, balance, sl_dist
+                atr_val = _resolve_atr_value(pending, atr_prev)
+                if (
+                    config.risk_config is not None
+                    and config.risk_config.sl_mode == "atr_multiple"
+                    and atr_val <= 0
+                ):
+                    skipped_risk_too_small_count += 1
+                else:
+                    sl_dist, tp_dist = _resolve_sl_tp_distances(
+                        pending, config.risk_config, spec, atr_prev
                     )
-                    if lots is None:
-                        if pending.volume_lots > 0 or config.risk_config is not None:
-                            skipped_risk_too_small_count += 1
-                    else:
-                        entry_px = (
-                            bar.open + half_spread + slippage
-                            if desired == "BUY"
-                            else bar.open - half_spread - slippage
+                    session_blocked, spread_blocked = _is_entry_blocked_by_guards(
+                        bar, config.execution_guards, config, spec, sl_dist
+                    )
+                    if spread_blocked:
+                        spread_blocked_count += 1
+                    elif not session_blocked:
+                        lots = _resolve_position_lots(
+                            pending, config.risk_config, spec, balance, sl_dist
                         )
-                        sl = None
-                        initial_risk_usd = None
-                        if sl_dist is not None and sl_dist > 0:
-                            sl = entry_px - sl_dist if desired == "BUY" else entry_px + sl_dist
-                            initial_risk_usd = _money(sl_dist * lots * spec.contract_size)
-                        tp = None
-                        if tp_dist is not None and tp_dist > 0:
-                            tp = entry_px + tp_dist if desired == "BUY" else entry_px - tp_dist
-                        round_turn_comm = _money(config.commission_per_lot * lots)
-                        open_comm = _money(round_turn_comm / Decimal("2"))
-                        close_comm = round_turn_comm - open_comm
-                        balance = _money(balance - open_comm)
-                        pos = _OpenPosition(
-                            side=desired,
-                            volume_lots=lots,
-                            entry_time=bar.time,
-                            entry_price=entry_px,
-                            sl=sl,
-                            tp=tp,
-                            initial_sl=sl,
-                            initial_risk_usd=initial_risk_usd,
-                            open_commission=open_comm,
-                            close_commission=close_comm,
-                            opened_bar_idx=idx,
-                            last_rollover_checked_at=bar.time.astimezone(UTC),
-                        )
-                        exposed_this_bar = True
+                        if lots is None:
+                            if pending.volume_lots > 0 or config.risk_config is not None:
+                                skipped_risk_too_small_count += 1
+                        else:
+                            entry_px = (
+                                bar.open + half_spread + slippage
+                                if desired == "BUY"
+                                else bar.open - half_spread - slippage
+                            )
+                            sl = None
+                            initial_risk_usd = None
+                            if sl_dist is not None and sl_dist > 0:
+                                sl = entry_px - sl_dist if desired == "BUY" else entry_px + sl_dist
+                                initial_risk_usd = _money(sl_dist * lots * spec.contract_size)
+                            tp = None
+                            if tp_dist is not None and tp_dist > 0:
+                                tp = entry_px + tp_dist if desired == "BUY" else entry_px - tp_dist
+                            round_turn_comm = _money(config.commission_per_lot * lots)
+                            open_comm = _money(round_turn_comm / Decimal("2"))
+                            close_comm = round_turn_comm - open_comm
+                            balance = _money(balance - open_comm)
+                            pos = _OpenPosition(
+                                side=desired,
+                                volume_lots=lots,
+                                entry_time=bar.time,
+                                entry_price=entry_px,
+                                sl=sl,
+                                tp=tp,
+                                initial_sl=sl,
+                                initial_risk_usd=initial_risk_usd,
+                                open_commission=open_comm,
+                                close_commission=close_comm,
+                                opened_bar_idx=idx,
+                                last_rollover_checked_at=bar.time.astimezone(UTC),
+                            )
+                            exposed_this_bar = True
 
         # 2. Check intra-bar SL/TP exits (SL always checked before TP using SL entering bar k).
         if pos is not None:

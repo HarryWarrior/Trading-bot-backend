@@ -133,9 +133,11 @@ def build_container(
         paper_broker=paper_broker,
         live_broker=live_broker,
         create_deployment=CreateDeployment(store, strategies, clock, ids),
-        start_paper=StartPaper(store, clock, ids),
+        start_paper=StartPaper(store, clock, ids, strategies=strategies),
         pause_deployment=PauseDeployment(store, live_broker, clock, ids),
-        promote_to_live=PromoteToLive(store, live_broker, clock, ids, audit=recorder),
+        promote_to_live=PromoteToLive(
+            store, live_broker, clock, ids, audit=recorder, strategies=strategies
+        ),
         step_paper=StepDeployment(
             store,
             strategies,

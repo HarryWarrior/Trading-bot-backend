@@ -38,7 +38,7 @@ class Deployment:
     name: str
     strategy_id: str
     strategy_version_id: str
-    template_key: str
+    template_key: str | None
     symbol: str
     timeframe: str
     account_ref: str
@@ -48,6 +48,8 @@ class Deployment:
     paper_trades_count: int
     daily_realized_loss_usd: Decimal
     daily_loss_date: str
+    strategy_kind: str = "template"
+    definition_sha256: str | None = None
     open_positions: tuple[ExpectedPositionView, ...] = ()
     pending_commands: tuple[PendingCommandRef, ...] = ()
     active_mandate_id: str | None = None
@@ -67,12 +69,14 @@ class Deployment:
         name: str,
         strategy_id: str,
         strategy_version_id: str,
-        template_key: str,
+        template_key: str | None,
         symbol: str,
         timeframe: str,
         account_ref: str,
         now: datetime,
         min_paper_trades: int = 10,
+        strategy_kind: str = "template",
+        definition_sha256: str | None = None,
     ) -> Deployment:
         clean_name = name.strip()
         if not clean_name:
@@ -95,6 +99,8 @@ class Deployment:
             paper_trades_count=0,
             daily_realized_loss_usd=Decimal("0.00"),
             daily_loss_date=now.date().isoformat(),
+            strategy_kind=strategy_kind,
+            definition_sha256=definition_sha256,
             created_at=now,
             updated_at=now,
         )

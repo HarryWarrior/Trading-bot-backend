@@ -10,7 +10,7 @@ design (draft) → owner approves (approved) → plan.md → execute with TDD (i
 - Folder: `specs/NNN-short-slug/` with `design.md` and, after approval, `plan.md`.
 - Templates: `.agents/templates/spec-design.md`, `.agents/templates/spec-plan.md`.
 - Numbers are shared with `trading-bot-frontend`; the backend design is the source of truth for intent.
-- **Next free number: 014.**
+- **Next free number: 015.**
 
 ## Index
 
@@ -30,6 +30,7 @@ design (draft) → owner approves (approved) → plan.md → execute with TDD (i
 | 011 | Contextual Help, Glossary & Interactive Tutorials | done | [design](011-contextual-help-and-tutorials/design.md) · [plan](011-contextual-help-and-tutorials/plan.md) | yes |
 | 012 | History-to-Strategy Draft Extraction, Counterfactual Replay & AI Explainer | draft | [design](012-history-strategy-draft-and-replay/design.md) | yes |
 | 013 | Hybrid AI Strategies (ML, DL, RL, GenAI) & Empirical Backtest Benchmarking | draft | [design](013-hybrid-ai-strategies-and-benchmarking/design.md) | yes |
+| 014 | Custom Strategy Builder: Declarative Causal Rule Engine | done | [design](014-strategy-builder/design.md) · [plan](014-strategy-builder/plan.md) | yes |
 
 ## Backlog
 

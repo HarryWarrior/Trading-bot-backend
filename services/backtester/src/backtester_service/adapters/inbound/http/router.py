@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Sequence
 from typing import TypeVar
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
 from backtester_service.adapters.inbound.http.dependencies import get_container
@@ -17,6 +18,8 @@ from backtester_service.adapters.inbound.http.schemas import (
     CreateBacktestRunIn,
     ImportCandlesIn,
     ImportCandlesOut,
+    RigorRunEnvelope,
+    RigorRunOut,
     RunBenchmarksOut,
     RunCostSensitivityOut,
     RunEnvelope,
@@ -30,7 +33,7 @@ from backtester_service.bootstrap import Container
 from backtester_service.domain.errors import DomainError
 from trading_shared.auth import CurrentUser, current_user_dependency
 from trading_shared.envelope import Page, PageParams, SuccessResponse, build_pagination, ok
-from trading_shared.errors import render_error
+from trading_shared.errors import AppError, render_error
 from trading_shared.http import page_params
 
 T = TypeVar("T")
@@ -41,6 +44,13 @@ router = APIRouter(prefix="/api/v1/backtester", tags=["backtester"])
 def _current_user(request: Request) -> CurrentUser:
     secret = request.app.state.container.settings.jwt_secret_key.get_secret_value()
     return current_user_dependency(lambda: secret)(request.headers.get("authorization"))
+
+
+def _require_service_key(request: Request) -> None:
+    expected = request.app.state.container.settings.ingest_service_key.get_secret_value()
+    given = request.headers.get("x-service-key", "")
+    if not hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8")):
+        raise AppError("FORBIDDEN", "A valid service key is required", status.HTTP_403_FORBIDDEN)
 
 
 def _paginate(items: Sequence[T], params: PageParams) -> tuple[list[T], int]:
@@ -179,6 +189,26 @@ async def create_backtest_run(
         RunEnvelope(run=BacktestRunDetailOut.from_domain(run)),
         container.settings.version,
         "Backtest queued" if not body.run_sync else "Backtest completed",
+    )
+
+
+@router.get("/internal/runs/rigor", dependencies=[Depends(_require_service_key)])
+async def get_internal_rigor_run(
+    user_id: str = Query(min_length=1),
+    strategy_id: str = Query(min_length=1),
+    version_id: str = Query(min_length=1),
+    run_id: str | None = Query(default=None),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[RigorRunEnvelope]:
+    summary = await container.get_rigor_run.execute(
+        user_id,
+        strategy_id,
+        version_id,
+        run_id=run_id,
+    )
+    return ok(
+        RigorRunEnvelope(run=None if summary is None else RigorRunOut(**summary)),
+        container.settings.version,
     )
 
 

@@ -17,6 +17,18 @@ class StrategiesSettings(BaseServiceSettings):
     )
     jwt_secret_key: SecretStr
     ingest_service_key: SecretStr
+    backtester_base_url: str = Field(
+        default="http://localhost:8007",
+        validation_alias=AliasChoices(
+            "BACKTESTER_URL",
+            "BACKTESTER_BASE_URL",
+            "backtester_url",
+            "backtester_base_url",
+        ),
+    )
+    http_timeout_seconds: float = Field(default=15.0, gt=0)
+    audit_url: str | None = None
+    audit_service_key: SecretStr | None = None
     cors_origins: list[str] = ["http://localhost:3000"]
 
     @field_validator("jwt_secret_key")

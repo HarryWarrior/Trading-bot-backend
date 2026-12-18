@@ -24,3 +24,7 @@ class StrategyRepository(Protocol):
     async def get_version(
         self, user_id: str, strategy_id: str, version_id: str
     ) -> StrategyVersion | None: ...
+
+    async def update_last_rigor_run_id(
+        self, user_id: str, strategy_id: str, version_id: str, run_id: str
+    ) -> None: ...

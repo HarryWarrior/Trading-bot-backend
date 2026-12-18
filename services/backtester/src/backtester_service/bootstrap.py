@@ -40,6 +40,7 @@ from backtester_service.application.use_cases.candles import (
 )
 from backtester_service.application.use_cases.runs import (
     ExecuteBacktestJob,
+    GetRigorRunForVersion,
     GetRun,
     GetRunBenchmarks,
     GetRunCostSensitivity,
@@ -70,6 +71,7 @@ class Container:
     get_run_benchmarks: GetRunBenchmarks
     get_run_cost_sensitivity: GetRunCostSensitivity
     get_trade_context: GetTradeContext
+    get_rigor_run: GetRigorRunForVersion
     import_candles_csv: ImportCandlesCsv
     list_candle_symbols: ListCandleSymbols
     sync_candles_from_bridge: SyncCandlesFromBridge
@@ -156,6 +158,7 @@ def build_container(
         get_run_benchmarks=GetRunBenchmarks(runs, benchmarks_repo),
         get_run_cost_sensitivity=GetRunCostSensitivity(runs, benchmarks_repo),
         get_trade_context=GetTradeContext(runs, trades_repo, candles),
+        get_rigor_run=GetRigorRunForVersion(runs, benchmarks_repo),
         import_candles_csv=ImportCandlesCsv(candles, clock),
         list_candle_symbols=ListCandleSymbols(candles, market_source),
         sync_candles_from_bridge=SyncCandlesFromBridge(market_source),

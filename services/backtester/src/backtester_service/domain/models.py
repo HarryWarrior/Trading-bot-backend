@@ -47,6 +47,8 @@ class CausalSignal:
     tp_distance: Decimal | None = None
     reason: str = ""
     context: dict[str, str] = field(default_factory=dict)
+    exit_long: bool = False
+    exit_short: bool = False
 
 
 @dataclass(frozen=True, init=False)
@@ -487,7 +489,7 @@ class BacktestRun:
     user_id: str
     strategy_id: str
     strategy_version_id: str
-    template_key: str
+    template_key: str | None
     params: dict[str, Any]
     symbol: str
     timeframe: str
@@ -499,6 +501,8 @@ class BacktestRun:
     progress_pct: int
     created_at: datetime
     updated_at: datetime
+    strategy_kind: str = "template"
+    definition_sha256: str | None = None
     ambiguous_bars_count: int = 0
     reconciliation_ok: bool | None = None
     reconciliation_delta: Decimal | None = None

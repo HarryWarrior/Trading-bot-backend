@@ -1316,3 +1316,130 @@ async def test_trade_pagination_favorites_and_params_override_use_cases():
 
     with pytest.raises(BacktestNotFound):
         await SetRunFavorite(runs_repo).execute("u2", run1.id, True)
+
+
+async def test_custom_dsl_hydrates_risk_config_guards_and_returns_rigor_summary():
+    from backtester_service.adapters.outbound.memory_repositories import (
+        InMemoryBacktestBenchmarkRepository,
+        InMemoryBacktestRepository,
+        InMemoryBacktestTradeRepository,
+        InMemoryCandleRepository,
+    )
+    from backtester_service.application.use_cases.runs import (
+        ExecuteBacktestJob,
+        GetRigorRunForVersion,
+        RunBacktest,
+    )
+    from backtester_service.domain.models import ValidationConfig
+
+    class StubCustomStrategies:
+        async def resolve_version(self, user_id: str, strategy_id: str, version_id: str | None):
+            return {
+                "id": version_id or "v1",
+                "strategy_id": strategy_id,
+                "kind": "custom_dsl",
+                "template_key": None,
+                "definition_sha256": "abc123sha",
+                "params": {},
+                "risk_config": {
+                    "sl_mode": "pips",
+                    "sl_pips": 20.0,
+                    "tp_mode": "rr_multiple",
+                    "target_rr": 2.0,
+                    "sizing_mode": "fixed_lots",
+                    "fixed_lots": 0.10,
+                },
+                "execution_guards": {
+                    "session_start_utc": 0,
+                    "session_end_utc": 23,
+                    "max_spread_to_sl_ratio": 0.15,
+                },
+            }
+
+        async def compute_signals(
+            self,
+            user_id: str,
+            strategy_id: str,
+            version_id: str,
+            bars: list[Bar],
+            params_override=None,
+        ):
+            return [
+                CausalSignal(
+                    bar_index=i,
+                    time=b.time,
+                    desired_side="BUY" if i == 2 else None,
+                    volume_lots=Decimal("0.10"),
+                    exit_long=(i == 10),
+                )
+                for i, b in enumerate(bars)
+            ]
+
+    class EmptyMarketSource:
+        async def load_candles(self, user_id, *, symbol, timeframe, start=None, end=None):
+            return []
+
+        async def list_available_symbols(self, user_id):
+            return []
+
+    runs_repo = InMemoryBacktestRepository()
+    candles_repo = InMemoryCandleRepository()
+    trades_repo = InMemoryBacktestTradeRepository()
+    bench_repo = InMemoryBacktestBenchmarkRepository()
+    clock = FakeClock()
+    ids = FakeIds()
+
+    t0 = datetime(2026, 3, 2, 0, 0, tzinfo=UTC)
+    bars = [
+        Bar(
+            t0 + timedelta(minutes=15 * i),
+            Decimal("1.1000"),
+            Decimal("1.1010"),
+            Decimal("1.0990"),
+            Decimal("1.1005"),
+            100,
+        )
+        for i in range(60)
+    ]
+    await candles_repo.upsert_candles("u1", "EURUSD", "M15", bars)
+
+    submit = RunBacktest(runs_repo, StubCustomStrategies(), clock, ids)
+    run = await submit.execute(
+        user_id="u1",
+        strategy_id="strat-dsl",
+        version_id="ver-1",
+        symbol="EURUSD",
+        timeframe="M15",
+        initial_balance=Decimal("5000.00"),
+        validation_config=ValidationConfig(validation_mode="is_oos_split", embargo_bars=2),
+    )
+    assert run.strategy_kind == "custom_dsl"
+    assert run.definition_sha256 == "abc123sha"
+    assert run.template_key is None
+    assert run.risk_config is not None and run.risk_config.sl_mode == "pips"
+    assert run.execution_guards is not None and run.execution_guards.session_end_utc == 23
+
+    rigor_uc = GetRigorRunForVersion(runs_repo, bench_repo)
+    assert await rigor_uc.execute("u1", "strat-dsl", "ver-1") is None
+
+    executor = ExecuteBacktestJob(
+        runs_repo,
+        candles_repo,
+        EmptyMarketSource(),
+        StubCustomStrategies(),
+        clock,
+        trades_repo=trades_repo,
+        benchmarks_repo=bench_repo,
+    )
+    completed = await executor.execute("u1", run.id)
+    assert completed.status == RunStatus.COMPLETED
+
+    rigor = await rigor_uc.execute("u1", "strat-dsl", "ver-1")
+    assert rigor is not None
+    assert rigor["run_id"] == run.id
+    assert rigor["definition_sha256"] == "abc123sha"
+    assert rigor["data_integrity_passed"] is True
+    assert rigor["validation_mode"] == "is_oos_split"
+    assert rigor["has_benchmark_suite"] is True
+    assert rigor["has_period_stability"] is True
+    assert 1.5 in rigor["cost_sensitivity_multipliers"]

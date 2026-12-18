@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added (Spec 014)
+- `services/strategies`:
+  - Added typed `eval()`-free Declarative Causal Rule AST (`domain/dsl.py`), `StrategyAstValidator` (closed allowlists, AST depth `<= 6`, nodes `<= 64`, indicators `<= 12`, lookback `0..50`, finite `Decimal` constants, `HigherTimeframeEMA.htf > base_timeframe`, `SessionRangeBox` validation, recursive `warmup_bars`, canonical `definition_sha256`, and deterministic `rule_summary_en` / `rule_summary_es`).
+  - Added 14 pure-Python zero-lookahead causal indicators (`domain/indicators.py`: `EMA`, `SMA`, `RSI`, `ATR`, `ADX`, `BollingerBands`, `DonchianChannel`, `MACD`, `SessionRangeBox`, `HigherTimeframeEMA`, plus Spec 014 v2 `SwingPivotStructure`, `FairValueGap`, `SessionVWAP`, `AtrPercentileRegime`), `CausalDslEvaluator` (`domain/dsl_evaluator.py`) with `exit`-before-`entry` same-bar precedence and `conflict_policy == "skip"`, and 7 Starter Blueprints (`domain/blueprints.py`, adding `smc_bos_fvg_pullback` and `vwap_adx_exhaustion_reversion`).
+  - Extended `UserStrategy` and `StrategyVersion` backward-compatibly (`kind`, `blueprint_key`, `definition`, `definition_sha256`, `warmup_bars`, `last_rigor_run_id`), added `GET /api/v1/strategies/builder/catalog`, `POST /api/v1/strategies/builder/validate`, `POST /api/v1/strategies/{id}/versions/{vid}/promotion-readiness`, `GET /api/v1/strategies/{id}/versions/{vid}/export`, `GET /api/v1/strategies/internal/promotion-readiness`, `HttpBacktesterGateway`, and `AuditRecorder` emission (`create_strategy`, `create_version`, `promotion_readiness`, `strategy_exported`).
+- `services/backtester`:
+  - Extended `CausalSignal` (`exit_long`, `exit_short`) and `BacktestRun` (`strategy_kind`, `definition_sha256`), updated `run_causal_simulation` for bar-`t`-open `SIGNAL` exits and zero-ATR `skipped_risk_too_small_count` guards, hydrated `risk_config`/`execution_guards` from resolved strategy versions, and added `GET /api/v1/backtester/internal/runs/rigor`.
+- `services/execution`:
+  - Added `strategy_kind` and `definition_sha256` on `Deployment`, `PromotionGateBlocked` (`409 PROMOTION_GATE_BLOCKED`), and mandatory fail-closed Spec `010` rigor verification on `StartPaper` and `PromoteToLive` for `custom_dsl` deployments alongside Spec `003` `Mandate` + `HALT`.
+
 ### Added (Spec 010)
 - `services/strategies`:
   - Added `market_regime` and `recommended_risk_config` metadata to `StrategyTemplate` / `TemplateOut` across `ema_atr_trend` (`trend`, `2.0R`), `rsi_mean_reversion` (`range`, `1.5R`), and new causal session-breakout preset `london_ny_breakout_rr` (`session_breakout`, `2.5R`).
