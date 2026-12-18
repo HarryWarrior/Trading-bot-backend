@@ -650,3 +650,17 @@ async def test_favorites_pagination_payoff_ratio_and_params_override_e2e(mongo_d
         assert legacy_fetched.status_code == 200
         assert legacy_fetched.json()["data"]["run"]["is_favorite"] is False
         assert legacy_fetched.json()["data"]["run"]["metrics"]["payoff_ratio"] is None
+
+        # Internal rigor endpoint requires service key and returns rigor summary
+        no_key = await client.get(
+            f"{BASE}/internal/runs/rigor",
+            params={"user_id": "alice", "strategy_id": "strat-1", "version_id": "ver-1"},
+        )
+        assert no_key.status_code == 403
+        rigor_resp = await client.get(
+            f"{BASE}/internal/runs/rigor",
+            params={"user_id": "alice", "strategy_id": "strat-1", "version_id": "ver-1"},
+            headers={"X-Service-Key": SERVICE_KEY},
+        )
+        assert rigor_resp.status_code == 200, rigor_resp.text
+        assert rigor_resp.json()["data"]["run"]["strategy_version_id"] == "ver-1"

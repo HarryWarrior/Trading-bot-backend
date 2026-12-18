@@ -87,7 +87,9 @@ class DeploymentOut(BaseModel):
     name: str
     strategy_id: str
     strategy_version_id: str
-    template_key: str
+    template_key: str | None = None
+    strategy_kind: str = "template"
+    definition_sha256: str | None = None
     symbol: str
     timeframe: str
     account_ref: str
@@ -113,6 +115,8 @@ class DeploymentOut(BaseModel):
             strategy_id=d.strategy_id,
             strategy_version_id=d.strategy_version_id,
             template_key=d.template_key,
+            strategy_kind=d.strategy_kind,
+            definition_sha256=d.definition_sha256,
             symbol=d.symbol,
             timeframe=d.timeframe,
             account_ref=d.account_ref,

@@ -481,7 +481,9 @@ class BacktestRunSummaryOut(BaseModel):
     id: str
     strategy_id: str
     strategy_version_id: str
-    template_key: str
+    template_key: str | None = None
+    strategy_kind: str = "template"
+    definition_sha256: str | None = None
     symbol: str
     timeframe: str
     initial_balance: float
@@ -514,6 +516,8 @@ class BacktestRunSummaryOut(BaseModel):
             strategy_id=run.strategy_id,
             strategy_version_id=run.strategy_version_id,
             template_key=run.template_key,
+            strategy_kind=run.strategy_kind,
+            definition_sha256=run.definition_sha256,
             symbol=run.symbol,
             timeframe=run.timeframe,
             initial_balance=float(run.initial_balance),
@@ -928,3 +932,21 @@ class TradeChartContextOut(BaseModel):
             window_truncated=ctx.window_truncated,
             anchor_gap_bars=ctx.anchor_gap_bars,
         )
+
+
+class RigorRunOut(BaseModel):
+    run_id: str
+    strategy_id: str
+    strategy_version_id: str
+    strategy_kind: str
+    definition_sha256: str | None = None
+    status: str
+    validation_mode: str
+    data_integrity_passed: bool
+    has_benchmark_suite: bool
+    has_period_stability: bool
+    cost_sensitivity_multipliers: list[float]
+
+
+class RigorRunEnvelope(BaseModel):
+    run: RigorRunOut | None = None

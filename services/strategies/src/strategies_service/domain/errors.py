@@ -1,5 +1,7 @@
 """Domain errors for the strategies service."""
 
+from typing import Any
+
 
 class DomainError(Exception):
     code = "DOMAIN_ERROR"
@@ -16,9 +18,23 @@ class UnknownTemplate(DomainError):
     http_status = 400
 
 
+class UnknownBlueprint(DomainError):
+    code = "UNKNOWN_BLUEPRINT"
+    http_status = 400
+
+
 class InvalidStrategyParams(DomainError):
     code = "INVALID_STRATEGY_PARAMS"
     http_status = 400
+
+
+class InvalidDslDefinition(DomainError):
+    code = "VALIDATION_ERROR"
+    http_status = 422
+
+    def __init__(self, message: str, details: list[dict[str, Any]] | None = None) -> None:
+        super().__init__(message)
+        self.details = details or []
 
 
 class DuplicateStrategyName(DomainError):
@@ -34,3 +50,8 @@ class StrategyNotFound(DomainError):
 class VersionNotFound(DomainError):
     code = "NOT_FOUND"
     http_status = 404
+
+
+class UpstreamUnavailable(DomainError):
+    code = "BACKTESTER_UNAVAILABLE"
+    http_status = 503

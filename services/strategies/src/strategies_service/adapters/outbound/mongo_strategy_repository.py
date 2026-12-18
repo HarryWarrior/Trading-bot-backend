@@ -31,6 +31,10 @@ class MongoStrategyRepository:
                     [("user_id", ASCENDING), ("created_at", DESCENDING)],
                     name="user_created",
                 ),
+                IndexModel(
+                    [("user_id", ASCENDING), ("kind", ASCENDING), ("updated_at", DESCENDING)],
+                    name="user_kind_updated",
+                ),
             ],
         )
         await ensure_indexes(
@@ -45,6 +49,10 @@ class MongoStrategyRepository:
                     unique=True,
                     name="user_strategy_version_unique",
                 ),
+                IndexModel(
+                    [("user_id", ASCENDING), ("definition_sha256", ASCENDING)],
+                    name="user_definition_sha256",
+                ),
             ],
         )
 
@@ -57,9 +65,12 @@ class MongoStrategyRepository:
                 "user_id": strategy.user_id,
                 "name": strategy.name,
                 "name_lower": strategy.name.strip().lower(),
+                "kind": strategy.kind,
                 "template_key": strategy.template_key,
+                "blueprint_key": strategy.blueprint_key,
                 "description": strategy.description,
                 "active_version": strategy.active_version,
+                "active_version_id": strategy.active_version_id or initial_version.id,
                 "created_at": strategy.created_at,
                 "updated_at": strategy.updated_at,
             }
@@ -85,6 +96,8 @@ class MongoStrategyRepository:
             query["$or"] = [
                 {"name": {"$regex": pattern, "$options": "i"}},
                 {"template_key": {"$regex": pattern, "$options": "i"}},
+                {"blueprint_key": {"$regex": pattern, "$options": "i"}},
+                {"kind": {"$regex": pattern, "$options": "i"}},
             ]
         total = await self._strategies.count_documents(query)
         direction = DESCENDING if params.sort_dir == "desc" else ASCENDING
@@ -104,6 +117,7 @@ class MongoStrategyRepository:
             {
                 "$set": {
                     "active_version": version.version_number,
+                    "active_version_id": version.id,
                     "updated_at": version.created_at,
                 }
             },
@@ -123,6 +137,14 @@ class MongoStrategyRepository:
         )
         return None if doc is None else self._to_version(doc)
 
+    async def update_last_rigor_run_id(
+        self, user_id: str, strategy_id: str, version_id: str, run_id: str
+    ) -> None:
+        await self._versions.update_one(
+            {"_id": version_id, "user_id": user_id, "strategy_id": strategy_id},
+            {"$set": {"last_rigor_run_id": run_id}},
+        )
+
     @staticmethod
     def _version_doc(v: StrategyVersion) -> dict[str, Any]:
         return {
@@ -130,12 +152,17 @@ class MongoStrategyRepository:
             "user_id": v.user_id,
             "strategy_id": v.strategy_id,
             "version_number": v.version_number,
+            "kind": v.kind,
             "template_key": v.template_key,
             "params": v.params,
             "causality_mode": v.causality_mode,
             "notes": v.notes,
             "risk_config": v.risk_config,
             "execution_guards": v.execution_guards,
+            "definition": v.definition,
+            "definition_sha256": v.definition_sha256,
+            "warmup_bars": v.warmup_bars,
+            "last_rigor_run_id": v.last_rigor_run_id,
             "created_at": v.created_at,
             "updated_at": v.created_at,
         }
@@ -146,25 +173,36 @@ class MongoStrategyRepository:
             id=doc["_id"],
             user_id=doc["user_id"],
             name=doc["name"],
-            template_key=doc["template_key"],
+            template_key=doc.get("template_key"),
             description=doc.get("description"),
             active_version=int(doc["active_version"]),
             created_at=doc["created_at"],
             updated_at=doc["updated_at"],
+            kind=doc.get("kind", "template"),
+            blueprint_key=doc.get("blueprint_key"),
+            active_version_id=doc.get("active_version_id"),
         )
 
     @staticmethod
     def _to_version(doc: dict[str, Any]) -> StrategyVersion:
+        kind = doc.get("kind") or (
+            "custom_dsl" if doc.get("definition") is not None else "template"
+        )
         return StrategyVersion(
             id=doc["_id"],
             user_id=doc["user_id"],
             strategy_id=doc["strategy_id"],
             version_number=int(doc["version_number"]),
-            template_key=doc["template_key"],
-            params=dict(doc["params"]),
+            template_key=doc.get("template_key"),
+            params=dict(doc.get("params", {})),
             causality_mode=doc["causality_mode"],
             notes=doc.get("notes"),
             created_at=doc["created_at"],
             risk_config=doc.get("risk_config"),
             execution_guards=doc.get("execution_guards"),
+            kind=kind,
+            definition=doc.get("definition"),
+            definition_sha256=doc.get("definition_sha256"),
+            warmup_bars=int(doc.get("warmup_bars", 0)),
+            last_rigor_run_id=doc.get("last_rigor_run_id"),
         )

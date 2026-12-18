@@ -4,10 +4,20 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field
 
+from strategies_service.application.use_cases.check_promotion_readiness import (
+    PromotionGateCheck,
+    PromotionReadinessResult,
+)
+from strategies_service.domain.blueprints import (
+    BuilderIndicatorCatalogItem,
+    BuilderOperatorCatalogItem,
+    StarterBlueprint,
+)
+from strategies_service.domain.dsl import DslValidationIssue, DslValidationResult
 from strategies_service.domain.models import (
     Bar,
     CausalSignal,
@@ -52,8 +62,11 @@ class CatalogOut(BaseModel):
 
 class CreateStrategyIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    template_key: str = Field(min_length=1, max_length=64)
+    kind: Literal["template", "custom_dsl"] = "template"
+    template_key: str | None = Field(default=None, max_length=64)
     params: dict[str, Any] = Field(default_factory=dict)
+    blueprint_key: str | None = Field(default=None, max_length=64)
+    definition: dict[str, Any] | None = None
     description: str | None = Field(default=None, max_length=400)
     notes: str | None = Field(default=None, max_length=400)
     risk_config: dict[str, Any] | None = None
@@ -62,6 +75,7 @@ class CreateStrategyIn(BaseModel):
 
 class AddVersionIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
+    definition: dict[str, Any] | None = None
     notes: str | None = Field(default=None, max_length=400)
     risk_config: dict[str, Any] | None = None
     execution_guards: dict[str, Any] | None = None
@@ -70,9 +84,12 @@ class AddVersionIn(BaseModel):
 class StrategyOut(BaseModel):
     id: str
     name: str
-    template_key: str
+    kind: str = "template"
+    template_key: str | None = None
+    blueprint_key: str | None = None
     description: str | None
     active_version: int
+    active_version_id: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -81,9 +98,12 @@ class StrategyOut(BaseModel):
         return cls(
             id=strategy.id,
             name=strategy.name,
+            kind=strategy.kind,
             template_key=strategy.template_key,
+            blueprint_key=strategy.blueprint_key,
             description=strategy.description,
             active_version=strategy.active_version,
+            active_version_id=strategy.active_version_id,
             created_at=strategy.created_at,
             updated_at=strategy.updated_at,
         )
@@ -93,13 +113,18 @@ class StrategyVersionOut(BaseModel):
     id: str
     strategy_id: str
     version_number: int
-    template_key: str
+    kind: str = "template"
+    template_key: str | None = None
     params: dict[str, Any]
     causality_mode: str
     notes: str | None
     created_at: datetime
     risk_config: dict[str, Any] | None = None
     execution_guards: dict[str, Any] | None = None
+    definition: dict[str, Any] | None = None
+    definition_sha256: str | None = None
+    warmup_bars: int = 0
+    last_rigor_run_id: str | None = None
 
     @classmethod
     def from_domain(cls, version: StrategyVersion) -> StrategyVersionOut:
@@ -107,6 +132,7 @@ class StrategyVersionOut(BaseModel):
             id=version.id,
             strategy_id=version.strategy_id,
             version_number=version.version_number,
+            kind=version.kind,
             template_key=version.template_key,
             params=version.params,
             causality_mode=version.causality_mode,
@@ -114,6 +140,10 @@ class StrategyVersionOut(BaseModel):
             created_at=version.created_at,
             risk_config=version.risk_config,
             execution_guards=version.execution_guards,
+            definition=version.definition,
+            definition_sha256=version.definition_sha256,
+            warmup_bars=version.warmup_bars,
+            last_rigor_run_id=version.last_rigor_run_id,
         )
 
 
@@ -236,6 +266,8 @@ class CausalSignalOut(BaseModel):
     tp_distance: str | None
     reason: str
     context: dict[str, str]
+    exit_long: bool = False
+    exit_short: bool = False
 
     @classmethod
     def from_domain(cls, sig: CausalSignal) -> CausalSignalOut:
@@ -248,8 +280,172 @@ class CausalSignalOut(BaseModel):
             tp_distance=None if sig.tp_distance is None else str(sig.tp_distance),
             reason=sig.reason,
             context=sig.context,
+            exit_long=sig.exit_long,
+            exit_short=sig.exit_short,
         )
 
 
 class InternalSignalsOut(BaseModel):
     signals: list[CausalSignalOut]
+
+
+class BuilderIndicatorSpecOut(BaseModel):
+    type: str
+    label: str
+    help_topic_id: str
+    params_schema: dict[str, Any]
+    outputs: list[str]
+    warmup_formula_desc: str
+
+    @classmethod
+    def from_domain(cls, item: BuilderIndicatorCatalogItem) -> BuilderIndicatorSpecOut:
+        return cls(
+            type=item.type,
+            label=item.label,
+            help_topic_id=item.help_topic_id,
+            params_schema=item.params_schema,
+            outputs=list(item.outputs),
+            warmup_formula_desc=item.warmup_formula_desc,
+        )
+
+
+class BuilderOperatorSpecOut(BaseModel):
+    op: str
+    label: str
+    category: Literal["logical", "comparison", "temporal"]
+    help_topic_id: str
+    arity: str
+
+    @classmethod
+    def from_domain(cls, item: BuilderOperatorCatalogItem) -> BuilderOperatorSpecOut:
+        return cls(
+            op=item.op,
+            label=item.label,
+            category=item.category,
+            help_topic_id=item.help_topic_id,
+            arity=item.arity,
+        )
+
+
+class BuilderLimitsOut(BaseModel):
+    max_indicators: int
+    max_ast_depth: int
+    max_ast_nodes: int
+    max_lookback_offset: int
+
+
+class StarterBlueprintOut(BaseModel):
+    key: str
+    name: str
+    description: str
+    market_regime: str
+    recommended_symbols: list[str]
+    recommended_timeframe: str
+    rationale: str
+    definition: dict[str, Any]
+    risk_config: dict[str, Any]
+    execution_guards: dict[str, Any]
+
+    @classmethod
+    def from_domain(cls, bp: StarterBlueprint) -> StarterBlueprintOut:
+        return cls(
+            key=bp.key,
+            name=bp.name,
+            description=bp.description,
+            market_regime=bp.market_regime,
+            recommended_symbols=list(bp.recommended_symbols),
+            recommended_timeframe=bp.recommended_timeframe,
+            rationale=bp.rationale,
+            definition=bp.definition,
+            risk_config=bp.risk_config,
+            execution_guards=bp.execution_guards,
+        )
+
+
+class BuilderCatalogOut(BaseModel):
+    indicators: list[BuilderIndicatorSpecOut]
+    operators: list[BuilderOperatorSpecOut]
+    timeframes: list[str]
+    limits: BuilderLimitsOut
+    blueprints: list[StarterBlueprintOut]
+
+
+class ValidateDslIn(BaseModel):
+    definition: dict[str, Any]
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
+
+
+class DslValidationIssueOut(BaseModel):
+    path: str
+    code: str
+    message: str
+
+    @classmethod
+    def from_domain(cls, issue: DslValidationIssue) -> DslValidationIssueOut:
+        return cls(path=issue.path, code=issue.code, message=issue.message)
+
+
+class ValidateDslOut(BaseModel):
+    valid: bool
+    warmup_bars: int
+    definition_sha256: str | None
+    node_count: int
+    ast_depth: int
+    warnings: list[str]
+    errors: list[DslValidationIssueOut]
+    rule_summary_en: str
+    rule_summary_es: str
+
+    @classmethod
+    def from_domain(cls, res: DslValidationResult) -> ValidateDslOut:
+        return cls(
+            valid=res.valid,
+            warmup_bars=res.warmup_bars,
+            definition_sha256=res.definition_sha256,
+            node_count=res.node_count,
+            ast_depth=res.ast_depth,
+            warnings=list(res.warnings),
+            errors=[DslValidationIssueOut.from_domain(e) for e in res.errors],
+            rule_summary_en=res.rule_summary_en,
+            rule_summary_es=res.rule_summary_es,
+        )
+
+
+class PromotionReadinessIn(BaseModel):
+    run_id: str | None = Field(default=None, max_length=128)
+
+
+class PromotionGateCheckOut(BaseModel):
+    key: str
+    label: str
+    passed: bool
+    detail: str
+
+    @classmethod
+    def from_domain(cls, c: PromotionGateCheck) -> PromotionGateCheckOut:
+        return cls(key=c.key, label=c.label, passed=c.passed, detail=c.detail)
+
+
+class PromotionReadinessOut(BaseModel):
+    strategy_id: str
+    version_id: str
+    definition_sha256: str | None
+    matched_run_id: str | None
+    paper_ready: bool
+    live_ready: bool
+    checks: list[PromotionGateCheckOut]
+    blocking_reasons: list[str]
+
+    @classmethod
+    def from_domain(cls, res: PromotionReadinessResult) -> PromotionReadinessOut:
+        return cls(
+            strategy_id=res.strategy_id,
+            version_id=res.version_id,
+            definition_sha256=res.definition_sha256,
+            matched_run_id=res.matched_run_id,
+            paper_ready=res.paper_ready,
+            live_ready=res.live_ready,
+            checks=[PromotionGateCheckOut.from_domain(c) for c in res.checks],
+            blocking_reasons=list(res.blocking_reasons),
+        )

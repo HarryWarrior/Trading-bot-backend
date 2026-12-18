@@ -72,6 +72,11 @@ class PromotionGateRejected(DomainError):
     http_status = 409
 
 
+class PromotionGateBlocked(DomainError):
+    code = "PROMOTION_GATE_BLOCKED"
+    http_status = 409
+
+
 class AccountModeMismatch(DomainError):
     code = "ACCOUNT_MODE_MISMATCH"
     http_status = 409

@@ -70,6 +70,28 @@ class StrategiesHttpGateway:
             raise BrokerUnavailable(f"strategies service HTTP {resp.status_code}")
         return resp.json()["data"]["version"]
 
+    async def check_promotion_readiness(
+        self, user_id: str, strategy_id: str, version_id: str
+    ) -> dict[str, Any]:
+        params = {
+            "user_id": user_id,
+            "strategy_id": strategy_id,
+            "version_id": version_id,
+        }
+        try:
+            async with self._client() as client:
+                resp = await client.get(
+                    "/api/v1/strategies/internal/promotion-readiness", params=params
+                )
+        except httpx.HTTPError as exc:
+            raise BrokerUnavailable(f"strategies service unavailable: {exc}") from exc
+        if resp.status_code in (400, 404, 422):
+            detail = resp.json().get("error", {}).get("message", "Strategy version not found")
+            raise InvalidExecutionRequest(detail)
+        if resp.status_code != 200:
+            raise BrokerUnavailable(f"strategies service HTTP {resp.status_code}")
+        return resp.json()["data"]
+
     async def evaluate(
         self,
         user_id: str,

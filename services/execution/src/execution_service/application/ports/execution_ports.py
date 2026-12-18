@@ -53,6 +53,10 @@ class StrategyGateway(Protocol):
         self, user_id: str, strategy_id: str, version_id: str | None
     ) -> dict[str, Any]: ...
 
+    async def check_promotion_readiness(
+        self, user_id: str, strategy_id: str, version_id: str
+    ) -> dict[str, Any]: ...
+
     async def evaluate(
         self,
         user_id: str,

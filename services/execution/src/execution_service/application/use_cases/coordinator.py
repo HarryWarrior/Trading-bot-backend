@@ -24,6 +24,7 @@ from execution_service.domain.errors import (
     DeploymentNotFound,
     DomainError,
     KillSwitchActive,
+    PromotionGateBlocked,
     StaleMarketData,
 )
 from execution_service.domain.kill_switch import KillSwitchState
@@ -78,6 +79,10 @@ class CreateDeployment:
         min_paper_trades: int = 10,
     ) -> Deployment:
         resolved = await self._strategies.resolve_version(user_id, strategy_id, strategy_version_id)
+        strategy_kind = resolved.get("kind") or (
+            "custom_dsl" if resolved.get("definition") is not None else "template"
+        )
+        definition_sha256 = resolved.get("definition_sha256")
         now = self._clock.now()
         dep = Deployment.create(
             id=self._ids.new_id(),
@@ -85,12 +90,14 @@ class CreateDeployment:
             name=name,
             strategy_id=resolved.get("strategy_id", strategy_id),
             strategy_version_id=resolved["id"],
-            template_key=resolved["template_key"],
+            template_key=resolved.get("template_key"),
             symbol=symbol,
             timeframe=timeframe,
             account_ref=account_ref,
             now=now,
             min_paper_trades=min_paper_trades,
+            strategy_kind=strategy_kind,
+            definition_sha256=definition_sha256,
         )
         await self._store.create_deployment(dep)
         await self._store.append_event(
@@ -102,22 +109,48 @@ class CreateDeployment:
                 "symbol": dep.symbol,
                 "timeframe": dep.timeframe,
                 "account_ref": dep.account_ref,
+                "strategy_kind": dep.strategy_kind,
+                "definition_sha256": dep.definition_sha256,
             },
             created_at=now,
         )
         return dep
 
 
+async def _enforce_custom_dsl_readiness(
+    dep: Deployment, user_id: str, strategies: StrategyGateway | None
+) -> None:
+    if dep.strategy_kind != "custom_dsl":
+        return
+    if strategies is None:
+        raise PromotionGateBlocked("Strategies gateway required to verify promotion readiness")
+    readiness = await strategies.check_promotion_readiness(
+        user_id, dep.strategy_id, dep.strategy_version_id
+    )
+    if not readiness.get("paper_ready", False):
+        reasons = readiness.get("blocking_reasons") or ["Backtest rigor gate not satisfied"]
+        raise PromotionGateBlocked("; ".join(str(r) for r in reasons))
+
+
 class StartPaper:
-    def __init__(self, store: ExecutionStore, clock: Clock, ids: IdGenerator) -> None:
+    def __init__(
+        self,
+        store: ExecutionStore,
+        clock: Clock,
+        ids: IdGenerator,
+        *,
+        strategies: StrategyGateway | None = None,
+    ) -> None:
         self._store = store
         self._clock = clock
         self._ids = ids
+        self._strategies = strategies
 
     async def execute(self, user_id: str, deployment_id: str) -> Deployment:
         dep = await self._store.get_deployment(user_id, deployment_id)
         if dep is None:
             raise DeploymentNotFound(f"Deployment {deployment_id} not found")
+        await _enforce_custom_dsl_readiness(dep, user_id, self._strategies)
         now = self._clock.now()
         updated = dep.start_paper(now)
         await self._store.save_deployment(updated)
@@ -174,12 +207,14 @@ class PromoteToLive:
         ids: IdGenerator,
         *,
         audit: AuditRecorder | None = None,
+        strategies: StrategyGateway | None = None,
     ) -> None:
         self._store = store
         self._broker = broker
         self._clock = clock
         self._ids = ids
         self._audit = audit or NoOpAuditRecorder()
+        self._strategies = strategies
 
     async def execute(
         self,
@@ -203,6 +238,8 @@ class PromoteToLive:
             ks = await self._store.get_kill_switch(user_id)
             if ks is not None and ks.active:
                 raise KillSwitchActive()
+
+            await _enforce_custom_dsl_readiness(dep, user_id, self._strategies)
 
             # Check promotion gate first so paper shortfall fails before creating mandate.
             dep.promote_live("probe", now)

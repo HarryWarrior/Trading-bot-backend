@@ -242,3 +242,170 @@ def test_strategy_version_persists_risk_config_guards_and_internal_signals_overr
     )
     assert bad_sigs.status_code == 400
     assert bad_sigs.json()["error"]["code"] == "INVALID_STRATEGY_PARAMS"
+
+
+def test_custom_dsl_builder_catalog_validate_crud_and_promotion_readiness(client: TestClient):
+    bcat = client.get(f"{BASE}/builder/catalog", headers=auth("alice"))
+    assert bcat.status_code == 200, bcat.text
+    cdata = bcat.json()["data"]
+    assert len(cdata["indicators"]) == 10
+    assert len(cdata["operators"]) == 10
+    assert cdata["limits"] == {
+        "max_indicators": 12,
+        "max_ast_depth": 6,
+        "max_ast_nodes": 64,
+        "max_lookback_offset": 50,
+    }
+    assert len(cdata["blueprints"]) == 5
+
+    bp = next(b for b in cdata["blueprints"] if b["key"] == "ema_pullback_rsi")
+    val_ok = client.post(
+        f"{BASE}/builder/validate",
+        json={
+            "definition": bp["definition"],
+            "risk_config": bp["risk_config"],
+            "execution_guards": bp["execution_guards"],
+        },
+        headers=auth("alice"),
+    )
+    assert val_ok.status_code == 200, val_ok.text
+    assert val_ok.json()["data"]["valid"] is True
+    assert val_ok.json()["data"]["warmup_bars"] == 400
+    assert val_ok.json()["data"]["definition_sha256"]
+
+    # Invalid AST returns structured path in /builder/validate and 422 on POST /strategies
+    bad_def = {
+        "schema_version": 1,
+        "base_timeframe": "M15",
+        "supported_symbols": ["EURUSD"],
+        "indicators": [{"id": "sma_3", "type": "SMA", "params": {"period": 3}}],
+        "rules": {
+            "long_entry": {
+                "op": "GT",
+                "left": {
+                    "kind": "indicator",
+                    "indicator_id": "missing_ind",
+                    "output": "value",
+                    "offset": 0,
+                },
+                "right": {"kind": "constant", "value": 1.0},
+            },
+            "short_entry": None,
+        },
+    }
+    val_bad = client.post(
+        f"{BASE}/builder/validate",
+        json={"definition": bad_def},
+        headers=auth("alice"),
+    )
+    assert val_bad.status_code == 200
+    assert val_bad.json()["data"]["valid"] is False
+    assert val_bad.json()["data"]["errors"][0]["path"] == "rules.long_entry.left.indicator_id"
+
+    create_bad = client.post(
+        BASE,
+        json={"name": "Bad Custom", "kind": "custom_dsl", "definition": bad_def},
+        headers=auth("alice"),
+    )
+    assert create_bad.status_code == 422
+    assert create_bad.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    # Valid custom_dsl strategy
+    small_def = {
+        "schema_version": 1,
+        "base_timeframe": "M15",
+        "supported_symbols": ["EURUSD"],
+        "indicators": [{"id": "sma_3", "type": "SMA", "params": {"period": 3}}],
+        "rules": {
+            "long_entry": {
+                "op": "PRICE_RELATION",
+                "price_field": "close",
+                "price_offset": 0,
+                "comparator": "GT",
+                "target": {
+                    "kind": "indicator",
+                    "indicator_id": "sma_3",
+                    "output": "value",
+                    "offset": 0,
+                },
+            },
+            "short_entry": None,
+            "long_exit": {
+                "op": "PRICE_RELATION",
+                "price_field": "close",
+                "price_offset": 0,
+                "comparator": "LT",
+                "target": {
+                    "kind": "indicator",
+                    "indicator_id": "sma_3",
+                    "output": "value",
+                    "offset": 0,
+                },
+            },
+        },
+    }
+    created = client.post(
+        BASE,
+        json={
+            "name": "Custom SMA M15",
+            "kind": "custom_dsl",
+            "blueprint_key": "ema_pullback_rsi",
+            "definition": small_def,
+            "risk_config": {
+                "sl_mode": "pips",
+                "sl_pips": 15.0,
+                "tp_mode": "rr_multiple",
+                "target_rr": 2.0,
+            },
+        },
+        headers=auth("alice"),
+    )
+    assert created.status_code == 201, created.text
+    s_data = created.json()["data"]["strategy"]
+    v1_data = created.json()["data"]["version"]
+    assert s_data["kind"] == "custom_dsl"
+    assert s_data["template_key"] is None
+    assert s_data["blueprint_key"] == "ema_pullback_rsi"
+    assert v1_data["warmup_bars"] == 3
+    assert v1_data["definition_sha256"]
+
+    # Cross-tenant isolation -> 404
+    assert (
+        client.post(
+            f"{BASE}/{s_data['id']}/versions/{v1_data['id']}/promotion-readiness",
+            headers=auth("bob"),
+        ).status_code
+        == 404
+    )
+
+    # Stub backtester gateway on container to test promotion-readiness HTTP routes
+    class StubBacktester:
+        async def get_rigor_run_for_version(self, user_id, strategy_id, version_id, run_id=None):
+            return {
+                "run_id": "rigor-1",
+                "strategy_id": strategy_id,
+                "strategy_version_id": version_id,
+                "definition_sha256": v1_data["definition_sha256"],
+                "data_integrity_passed": True,
+                "validation_mode": "walk_forward",
+                "has_period_stability": True,
+                "has_benchmark_suite": True,
+                "cost_sensitivity_multipliers": [0.0, 1.0, 1.5, 2.0],
+            }
+
+    client.app.state.container.check_promotion_readiness._backtester = StubBacktester()  # type: ignore[attr-defined]
+    ready = client.post(
+        f"{BASE}/{s_data['id']}/versions/{v1_data['id']}/promotion-readiness",
+        headers=auth("alice"),
+    )
+    assert ready.status_code == 200, ready.text
+    assert ready.json()["data"]["paper_ready"] is True
+    assert ready.json()["data"]["matched_run_id"] == "rigor-1"
+
+    internal_ready = client.get(
+        f"{BASE}/internal/promotion-readiness",
+        params={"user_id": "alice", "strategy_id": s_data["id"], "version_id": v1_data["id"]},
+        headers={"X-Service-Key": SERVICE_KEY},
+    )
+    assert internal_ready.status_code == 200
+    assert internal_ready.json()["data"]["paper_ready"] is True

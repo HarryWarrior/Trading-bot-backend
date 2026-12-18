@@ -62,6 +62,53 @@ _BARS_PER_YEAR_MAP = {
 }
 
 
+def _opt_dec(val: Any) -> Decimal | None:
+    return None if val is None else Decimal(str(val))
+
+
+def _parse_risk_config_dict(raw: dict[str, Any]) -> RiskConfig:
+    sl_mode = raw.get("sl_mode", "atr_multiple")
+    sl_atr = _opt_dec(raw.get("sl_atr_mult"))
+    if sl_mode == "atr_multiple" and sl_atr is None:
+        sl_atr = Decimal("1.5")
+    tp_mode = raw.get("tp_mode", "rr_multiple")
+    target_rr = _opt_dec(raw.get("target_rr"))
+    if tp_mode == "rr_multiple" and target_rr is None:
+        target_rr = Decimal("2.0")
+    sizing_mode = raw.get("sizing_mode", "fixed_lots")
+    fixed_lots = _opt_dec(raw.get("fixed_lots"))
+    if sizing_mode == "fixed_lots" and fixed_lots is None:
+        fixed_lots = Decimal("0.10")
+    return RiskConfig(
+        sl_mode=sl_mode,
+        sl_atr_mult=sl_atr,
+        sl_pips=_opt_dec(raw.get("sl_pips")),
+        tp_mode=tp_mode,
+        target_rr=target_rr,
+        tp_atr_mult=_opt_dec(raw.get("tp_atr_mult")),
+        tp_pips=_opt_dec(raw.get("tp_pips")),
+        sizing_mode=sizing_mode,
+        fixed_lots=fixed_lots,
+        risk_pct=_opt_dec(raw.get("risk_pct")),
+        risk_usd=_opt_dec(raw.get("risk_usd")),
+        be_trigger_r=_opt_dec(raw.get("be_trigger_r")),
+        be_offset_pips=_opt_dec(raw.get("be_offset_pips")) or Decimal("0"),
+        trail_mode=raw.get("trail_mode", "none"),
+        trail_atr_mult=_opt_dec(raw.get("trail_atr_mult")),
+        trail_r_mult=_opt_dec(raw.get("trail_r_mult")),
+    )
+
+
+def _parse_execution_guards_dict(raw: dict[str, Any]) -> ExecutionGuards:
+    ratio = _opt_dec(raw.get("max_spread_to_sl_ratio"))
+    return ExecutionGuards(
+        session_start_utc=raw.get("session_start_utc"),
+        session_end_utc=raw.get("session_end_utc"),
+        max_spread_pips=_opt_dec(raw.get("max_spread_pips")),
+        max_spread_to_sl_ratio=ratio if ratio is not None else Decimal("0.15"),
+    )
+
+
 class RunBacktest:
     def __init__(
         self,
@@ -102,6 +149,24 @@ class RunBacktest:
         if initial_balance <= 0:
             raise InvalidBacktestRequest("initial_balance must be positive")
 
+        if validation_config is not None and validation_config.missing_fill_policy not in (
+            "none",
+            "ffill",
+        ):
+            raise InvalidBacktestRequest(
+                f"Invalid missing_fill_policy {validation_config.missing_fill_policy!r}"
+            )
+
+        resolved = await self._strategies.resolve_version(user_id, strategy_id, version_id)
+        strategy_kind = resolved.get("kind") or (
+            "custom_dsl" if resolved.get("definition") is not None else "template"
+        )
+        definition_sha256 = resolved.get("definition_sha256")
+        if risk_config is None and isinstance(resolved.get("risk_config"), dict):
+            risk_config = _parse_risk_config_dict(resolved["risk_config"])
+        if execution_guards is None and isinstance(resolved.get("execution_guards"), dict):
+            execution_guards = _parse_execution_guards_dict(resolved["execution_guards"])
+
         warnings: list[str] = []
         if execution_guards is not None:
             if execution_guards.max_spread_to_sl_ratio <= Decimal(
@@ -113,15 +178,7 @@ class RunBacktest:
                     f"max_spread_to_sl_ratio ({execution_guards.max_spread_to_sl_ratio}) "
                     "exceeds recommended 0.15 threshold"
                 )
-        if validation_config is not None and validation_config.missing_fill_policy not in (
-            "none",
-            "ffill",
-        ):
-            raise InvalidBacktestRequest(
-                f"Invalid missing_fill_policy {validation_config.missing_fill_policy!r}"
-            )
 
-        resolved = await self._strategies.resolve_version(user_id, strategy_id, version_id)
         merged_params = {**dict(resolved.get("params", {})), **dict(params_override or {})}
         now = self._clock.now()
         run = BacktestRun(
@@ -129,7 +186,7 @@ class RunBacktest:
             user_id=user_id,
             strategy_id=resolved.get("strategy_id", strategy_id),
             strategy_version_id=resolved["id"],
-            template_key=resolved["template_key"],
+            template_key=resolved.get("template_key"),
             params=merged_params,
             symbol=clean_symbol,
             timeframe=clean_tf,
@@ -141,6 +198,8 @@ class RunBacktest:
             progress_pct=0,
             created_at=now,
             updated_at=now,
+            strategy_kind=strategy_kind,
+            definition_sha256=definition_sha256,
             start_date=start_date,
             end_date=end_date,
             risk_config=risk_config,
@@ -620,3 +679,75 @@ class GetTradeContext:
             bars_after=bars_after,
             max_bars=200,
         )
+
+
+class GetRigorRunForVersion:
+    def __init__(
+        self,
+        runs: BacktestRepository,
+        benchmarks_repo: BacktestBenchmarkRepository | None = None,
+    ) -> None:
+        self._runs = runs
+        self._benchmarks_repo = benchmarks_repo
+
+    async def execute(
+        self,
+        user_id: str,
+        strategy_id: str,
+        version_id: str,
+        *,
+        run_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        chosen: BacktestRun | None = None
+        if run_id is not None:
+            candidate = await self._runs.get_run(user_id, run_id)
+            if (
+                candidate is not None
+                and candidate.strategy_id == strategy_id
+                and candidate.strategy_version_id == version_id
+                and candidate.status == RunStatus.COMPLETED
+            ):
+                chosen = candidate
+        else:
+            all_runs = await self._runs.list_runs(user_id)
+            matching = [
+                r
+                for r in all_runs
+                if r.strategy_id == strategy_id
+                and r.strategy_version_id == version_id
+                and r.status == RunStatus.COMPLETED
+            ]
+            if matching:
+                matching.sort(
+                    key=lambda r: (r.completed_at or r.created_at, r.id),
+                    reverse=True,
+                )
+                chosen = matching[0]
+
+        if chosen is None:
+            return None
+
+        bundle = (
+            await self._benchmarks_repo.get_benchmarks(user_id, chosen.id)
+            if self._benchmarks_repo is not None
+            else None
+        )
+        return {
+            "run_id": chosen.id,
+            "strategy_id": chosen.strategy_id,
+            "strategy_version_id": chosen.strategy_version_id,
+            "strategy_kind": chosen.strategy_kind,
+            "definition_sha256": chosen.definition_sha256,
+            "status": chosen.status.value,
+            "validation_mode": chosen.validation_mode,
+            "data_integrity_passed": bool(chosen.data_integrity_passed),
+            "has_benchmark_suite": bool(bundle is not None and bundle.benchmark_suite is not None),
+            "has_period_stability": bool(
+                bundle is not None and bundle.period_stability is not None
+            ),
+            "cost_sensitivity_multipliers": (
+                [float(pt.multiplier) for pt in bundle.cost_sensitivity.points]
+                if (bundle is not None and bundle.cost_sensitivity is not None)
+                else []
+            ),
+        }

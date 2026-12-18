@@ -460,32 +460,58 @@ def signal_to_intents(
     open_positions: list[OpenPositionView],
 ) -> list[OrderIntent]:
     """Translate a causal bar signal into hedging-safe close + open OrderIntents."""
-    if signal.desired_side is None:
-        return []
-
     intents: list[OrderIntent] = []
-    opposite = Side.SELL if signal.desired_side == Side.BUY else Side.BUY
     ts_tag = int(signal.time.timestamp())
     seq = 0
+    closed_tickets: set[int] = set()
 
+    def add_close(pos: OpenPositionView, reason: str) -> None:
+        nonlocal seq
+        if pos.ticket in closed_tickets:
+            return
+        closed_tickets.add(pos.ticket)
+        seq += 1
+        close_side = Side.SELL if pos.side == Side.BUY else Side.BUY
+        intents.append(
+            OrderIntent(
+                intent_id=f"{symbol}-{ts_tag}-close-{pos.ticket}-{seq}",
+                symbol=symbol,
+                action=OrderAction.CLOSE_POSITION,
+                side=close_side,
+                volume_lots=pos.volume_lots,
+                position_ticket=pos.ticket,
+                reduce_only=True,
+                reason=reason,
+                context=signal.context,
+            )
+        )
+
+    exit_long = signal.exit_long or signal.context.get("exit_long") == "true"
+    exit_short = signal.exit_short or signal.context.get("exit_short") == "true"
+
+    if exit_long:
+        for pos in open_positions:
+            if pos.symbol == symbol and pos.side == Side.BUY:
+                add_close(pos, f"{signal.reason or 'dsl_exit'}_close_buy")
+
+    if exit_short:
+        for pos in open_positions:
+            if pos.symbol == symbol and pos.side == Side.SELL:
+                add_close(pos, f"{signal.reason or 'dsl_exit'}_close_sell")
+
+    if signal.desired_side is None:
+        return intents
+
+    opposite = Side.SELL if signal.desired_side == Side.BUY else Side.BUY
     for pos in open_positions:
         if pos.symbol == symbol and pos.side == opposite:
-            seq += 1
-            intents.append(
-                OrderIntent(
-                    intent_id=f"{symbol}-{ts_tag}-close-{pos.ticket}-{seq}",
-                    symbol=symbol,
-                    action=OrderAction.CLOSE_POSITION,
-                    side=signal.desired_side,
-                    volume_lots=pos.volume_lots,
-                    position_ticket=pos.ticket,
-                    reduce_only=True,
-                    reason=f"{signal.reason}_close_{opposite.value.lower()}",
-                    context=signal.context,
-                )
-            )
+            add_close(pos, f"{signal.reason}_close_{opposite.value.lower()}")
 
-    if not any(p.symbol == symbol and p.side == signal.desired_side for p in open_positions):
+    remaining_same_side = any(
+        p.symbol == symbol and p.side == signal.desired_side and p.ticket not in closed_tickets
+        for p in open_positions
+    )
+    if not remaining_same_side:
         sl_price = None
         tp_price = None
         if signal.sl_distance is not None:

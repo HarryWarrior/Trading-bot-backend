@@ -11,13 +11,20 @@ from strategies_service.adapters.outbound.memory_strategy_repository import (
     InMemoryStrategyRepository,
 )
 from strategies_service.application.use_cases.add_version import AddStrategyVersion
+from strategies_service.application.use_cases.check_promotion_readiness import (
+    CheckPromotionReadiness,
+)
 from strategies_service.application.use_cases.create_strategy import CreateStrategy
 from strategies_service.application.use_cases.evaluate_version import EvaluateVersion
+from strategies_service.application.use_cases.get_builder_catalog import GetBuilderCatalog
 from strategies_service.application.use_cases.get_strategy import GetStrategy
 from strategies_service.application.use_cases.list_catalog import ListCatalog
 from strategies_service.application.use_cases.list_strategies import ListStrategies
+from strategies_service.application.use_cases.validate_dsl import ValidateDsl
+from strategies_service.domain.blueprints import get_blueprint
 from strategies_service.domain.errors import (
     DuplicateStrategyName,
+    InvalidDslDefinition,
     InvalidStrategyName,
     InvalidStrategyParams,
     StrategyNotFound,
@@ -221,3 +228,182 @@ async def test_risk_config_execution_guards_and_signals_params_override():
             bars=bars,
             params_override={"non_existent_param": 1},
         )
+
+
+async def test_custom_dsl_builder_validate_create_version_evaluate_and_promotion_readiness():
+    repo = InMemoryStrategyRepository()
+    clock = FixedClock()
+    ids = SeqIds()
+
+    catalog = GetBuilderCatalog().execute()
+    assert len(catalog["indicators"]) == 10
+    assert len(catalog["operators"]) == 10
+    assert len(catalog["blueprints"]) == 5
+
+    bp = get_blueprint("ema_pullback_rsi")
+    val_res = ValidateDsl().execute(
+        definition=bp.definition,
+        risk_config=bp.risk_config,
+        execution_guards=bp.execution_guards,
+    )
+    assert val_res.valid is True
+    assert val_res.warmup_bars == 400
+    assert val_res.definition_sha256 is not None
+
+    # Create custom_dsl strategy from blueprint + custom small definition for quick signal check
+    small_def = {
+        "schema_version": 1,
+        "base_timeframe": "M15",
+        "supported_symbols": ["EURUSD"],
+        "indicators": [{"id": "sma_3", "type": "SMA", "params": {"period": 3, "source": "close"}}],
+        "rules": {
+            "long_entry": {
+                "op": "PRICE_RELATION",
+                "price_field": "close",
+                "price_offset": 0,
+                "comparator": "GT",
+                "target": {
+                    "kind": "indicator",
+                    "indicator_id": "sma_3",
+                    "output": "value",
+                    "offset": 0,
+                },
+            },
+            "short_entry": None,
+            "long_exit": {
+                "op": "PRICE_RELATION",
+                "price_field": "close",
+                "price_offset": 0,
+                "comparator": "LT",
+                "target": {
+                    "kind": "indicator",
+                    "indicator_id": "sma_3",
+                    "output": "value",
+                    "offset": 0,
+                },
+            },
+        },
+        "conflict_policy": "skip",
+    }
+    strat, v1 = await CreateStrategy(repo, clock, ids).execute(
+        "user-a",
+        name="My Custom DSL",
+        kind="custom_dsl",
+        blueprint_key="ema_pullback_rsi",
+        definition=small_def,
+        risk_config={
+            "sl_mode": "pips",
+            "sl_pips": 15.0,
+            "tp_mode": "rr_multiple",
+            "target_rr": 2.0,
+        },
+    )
+    assert strat.kind == "custom_dsl"
+    assert strat.template_key is None
+    assert strat.blueprint_key == "ema_pullback_rsi"
+    assert v1.warmup_bars == 3
+    assert v1.definition_sha256 is not None
+
+    # Invalid DSL rejected with InvalidDslDefinition
+    with pytest.raises(InvalidDslDefinition):
+        await CreateStrategy(repo, clock, ids).execute(
+            "user-a",
+            name="Bad DSL",
+            kind="custom_dsl",
+            definition={
+                "schema_version": 1,
+                "base_timeframe": "D1",
+                "supported_symbols": ["EURUSD"],
+                "indicators": [
+                    {
+                        "id": "box",
+                        "type": "SessionRangeBox",
+                        "params": {"session_start_utc": 0, "session_end_utc": 7},
+                    }
+                ],
+                "rules": {
+                    "long_entry": {"op": "IN_SESSION_UTC", "start_hour_utc": 7, "end_hour_utc": 16}
+                },
+            },
+        )
+
+    # Add v2
+    v2_def = dict(small_def)
+    v2 = await AddStrategyVersion(repo, clock, ids).execute(
+        "user-a",
+        strategy_id=strat.id,
+        definition=v2_def,
+        notes="v2 immutable",
+    )
+    assert v2.version_number == 2
+    assert v2.definition_sha256 is not None
+
+    # Evaluate series on custom_dsl
+    t0 = datetime(2026, 3, 2, 8, 0, tzinfo=UTC)
+    bars = [
+        Bar(
+            time=t0 + timedelta(minutes=15 * i),
+            open=Decimal(c),
+            high=Decimal(c) + Decimal("0.00050"),
+            low=Decimal(c) - Decimal("0.00050"),
+            close=Decimal(c),
+            volume=100,
+        )
+        for i, c in enumerate(["1.10000", "1.10000", "1.10500", "1.09500"])
+    ]
+    sigs = await EvaluateVersion(repo).signals_for_series(
+        "user-a", strategy_id=strat.id, version_id=v2.id, bars=bars
+    )
+    assert sigs[2].desired_side.value == "BUY"
+    assert sigs[3].exit_long is True
+
+    # Promotion readiness: blocked if no rigor run or mismatched sha, passes when all 5 checks pass
+    class StubBacktester:
+        def __init__(self, run_payload):
+            self.payload = run_payload
+
+        async def get_rigor_run_for_version(self, user_id, strategy_id, version_id, run_id=None):
+            return self.payload
+
+    blocked = await CheckPromotionReadiness(repo, StubBacktester(None)).execute(
+        "user-a", strategy_id=strat.id, version_id=v2.id
+    )
+    assert blocked.paper_ready is False
+    assert blocked.live_ready is False
+
+    passing_run = {
+        "run_id": "run-rigor-1",
+        "strategy_id": strat.id,
+        "strategy_version_id": v2.id,
+        "definition_sha256": v2.definition_sha256,
+        "data_integrity_passed": True,
+        "validation_mode": "is_oos_split",
+        "has_period_stability": True,
+        "has_benchmark_suite": True,
+        "cost_sensitivity_multipliers": [0.0, 1.0, 1.5, 2.0],
+    }
+    ready = await CheckPromotionReadiness(repo, StubBacktester(passing_run)).execute(
+        "user-a", strategy_id=strat.id, version_id=v2.id
+    )
+    assert ready.paper_ready is True
+    assert ready.matched_run_id == "run-rigor-1"
+    updated_v2 = await repo.get_version("user-a", strat.id, v2.id)
+    assert updated_v2 is not None and updated_v2.last_rigor_run_id == "run-rigor-1"
+
+    # Negative coverage: failing each of the 5 promotion checks individually must block paper_ready
+    failing_mutations = [
+        ("definition_sha256_match", {"definition_sha256": "deadbeef" * 8}),
+        ("data_integrity_passed", {"data_integrity_passed": False}),
+        ("validation_mode_non_single", {"validation_mode": "single"}),
+        ("benchmark_suite_present", {"has_benchmark_suite": False}),
+        ("cost_sensitivity_1_5x_tested", {"cost_sensitivity_multipliers": [0.0, 1.0]}),
+    ]
+    for expected_key, patch in failing_mutations:
+        bad_run = {**passing_run, **patch}
+        result = await CheckPromotionReadiness(repo, StubBacktester(bad_run)).execute(
+            "user-a", strategy_id=strat.id, version_id=v2.id
+        )
+        assert result.paper_ready is False
+        check_map = {c.key: c.passed for c in result.checks}
+        assert check_map[expected_key] is False
+        assert len(result.blocking_reasons) >= 1
