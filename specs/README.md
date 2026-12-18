@@ -31,6 +31,7 @@ design (draft) → owner approves (approved) → plan.md → execute with TDD (i
 | 012 | History-to-Strategy Draft Extraction, Counterfactual Replay & AI Explainer | draft | [design](012-history-strategy-draft-and-replay/design.md) | yes |
 | 013 | Hybrid AI Strategies (ML, DL, RL, GenAI) & Empirical Backtest Benchmarking | draft | [design](013-hybrid-ai-strategies-and-benchmarking/design.md) | yes |
 | 014 | Custom Strategy Builder: Declarative Causal Rule Engine | done | [design](014-strategy-builder/design.md) · [plan](014-strategy-builder/plan.md) | yes |
+| 016 | Universal Strategy-to-Broker-Demo Execution Pipeline, Risk Parity & Drift Monitor | in-progress | [design](016-broker-demo-execution-and-parity/design.md) · [plan](016-broker-demo-execution-and-parity/plan.md) | yes |
 
 ## Backlog
 

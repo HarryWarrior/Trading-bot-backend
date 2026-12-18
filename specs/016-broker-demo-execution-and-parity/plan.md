@@ -131,4 +131,15 @@
 
 ## Rulings
 
-*(None yet — record any execution deviations here.)*
+1. **`mt5-bridge` layout:** `mt5-bridge` splits domain models into `domain/{account,command,market}.py` and Mongo adapters into `adapters/outbound/{mongo_accounts,mongo_commands,mongo_markets}.py` (with fakes in `services/mt5-bridge/tests/conftest.py`). All Spec 016 changes follow this layout.
+2. **Changelog location:** `docs/CHANGELOG.md` is the canonical changelog (`scripts/update_changelog.py`).
+3. **Acceptance suite location:** Cross-service acceptance tests live in `tests/acceptance_services/` using `harness.py`. Spec 016 acceptance matrix placed at `tests/acceptance_services/test_spec016_universal_demo_pipeline.py` (with `harness.py` wiring `BacktesterHttpGateway` and `runner_enabled=False` for deterministic `runner_loop.run_once()`).
+4. **`account_kind` claim (`Spec 015` sandbox isolation):** Added `account_kind: str = "standard"` to `trading_shared.auth.CurrentUser` and parsed optional `claims.get("account_kind")` in `decode_access_token`; `execution` `_current_user` enforces `403 SANDBOX_EXECUTION_FORBIDDEN` when `user.account_kind == "discovery_sandbox"`.
+5. **`backtester` internal run-detail endpoint:** Added `GET /api/v1/backtester/internal/runs/{run_id}?user_id=...` guarded by `_require_service_key` returning `RunEnvelope` (`404` on missing or cross-tenant).
+6. **Warmup & HTF extraction:** `strategies` `check_promotion_readiness` already supports both `template` and `custom_dsl`, and `StrategyVersionOut` includes `warmup_bars`. `execution` falls back to `max((*_period), default=20) + 5` when `warmup_bars <= 0` and extracts `HigherTimeframeEMA` `params.htf` values into `required_htf_timeframes`.
+7. **Hedging reconciliation isolation (D3):** `reconcile_positions` supports `strict_magic: bool = False` (`True` in `broker_demo`) so sibling bots with `TB:` comments on the same MT5 Demo account never trigger false `BookMismatch`.
+8. **No-fake-data guard compliance:** Production `.py` files under `services/` and `libs/` contain zero `random`/`np.random` or literal `10000`/`25000` constants (`tests/test_no_fake_data_guard.py`).
+9. **D1 `sim_paper` accounting & legacy test updates:** `sim_paper` / `paper` increments `sim_paper_trades_count` and never counts toward `LIVE`-eligible `paper_trades_count`; only `broker_demo` closed trades increment `paper_trades_count` 1-for-1. Updated `services/execution/tests/integration/test_execution_api.py`, `tests/acceptance_services/test_custom_strategy_builder_flow.py`, and `tests/acceptance_services/test_strategy_backtest_live_flow.py` accordingly.
+10. **Hexagonal boundaries:** `execution_service/domain/` and `application/` maintain zero framework/driver imports (`test_architecture.py`).
+11. **Unified readiness scope:** `StartPaper` preserves `_enforce_custom_dsl_readiness` for `custom_dsl` backward compatibility, while `GetDeploymentPreflight` and `StartBrokerDemo` enforce `strategies.check_promotion_readiness` uniformly for both `template` and `custom_dsl`.
+12. **Modular application use cases:** Added `demo_pipeline.py` (re-exported in `coordinator.py`) and `demo_step.py` (called by `StepDeployment`) alongside `runner.py` to keep `coordinator.py` readable and single-purpose.
