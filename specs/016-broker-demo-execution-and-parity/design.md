@@ -1,6 +1,6 @@
 # 016 — Universal Strategy-to-Broker-Demo Execution Pipeline, Risk Parity & Drift Monitor (design)
 
-- **Status:** in-progress
+- **Status:** done
 - **Date:** 2026-12-18
 - **Repos:** backend (this doc) · frontend counterpart: `trading-bot-frontend/specs/016-broker-demo-execution-ui/design.md`
 - **Services touched:** `execution` (`8008`), `mt5-bridge` (`8005` + `ea/TradingJournalBridge.mq5` v2.1), `strategies` (`8006`), `backtester` (`8007`), `audit` (`8010`)
