@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from execution_service.adapters.outbound.http_gateways import (
+    BacktesterHttpGateway,
     BridgeMarketDataFeed,
     Mt5BridgeBrokerGateway,
     StrategiesHttpGateway,
@@ -16,6 +17,7 @@ from execution_service.adapters.outbound.paper_broker import PaperBrokerGateway
 from execution_service.adapters.outbound.system_clock import SystemClock
 from execution_service.adapters.outbound.uuid_ids import UuidIdGenerator
 from execution_service.application.ports.execution_ports import (
+    BacktesterGateway,
     BrokerGateway,
     Clock,
     ExecutionStore,
@@ -25,18 +27,23 @@ from execution_service.application.ports.execution_ports import (
 )
 from execution_service.application.use_cases.coordinator import (
     CreateDeployment,
+    CreateDeploymentFromBacktest,
+    FlattenDeployment,
     GetDeployment,
+    GetDeploymentParity,
+    GetDeploymentPreflight,
     ListDeploymentEvents,
     ListDeployments,
     PauseDeployment,
     PromoteToLive,
     ReconcileDeployment,
+    StartBrokerDemo,
     StartPaper,
     StepDeployment,
+    SyncPreflightWarmupCandles,
     TriggerKillSwitch,
 )
 from execution_service.application.use_cases.quote_hub import QuoteHub
-from execution_service.domain.deployment import DeploymentMode
 from execution_service.settings import ExecutionSettings
 from trading_shared.audit import AuditRecorder, build_audit_recorder
 from trading_shared.mongo import create_mongo_client
@@ -51,6 +58,12 @@ class Container:
     paper_broker: BrokerGateway
     live_broker: BrokerGateway
     create_deployment: CreateDeployment
+    create_from_backtest: CreateDeploymentFromBacktest
+    get_preflight: GetDeploymentPreflight
+    sync_preflight_candles: SyncPreflightWarmupCandles
+    start_broker_demo: StartBrokerDemo
+    flatten_deployment: FlattenDeployment
+    get_parity: GetDeploymentParity
     start_paper: StartPaper
     pause_deployment: PauseDeployment
     promote_to_live: PromoteToLive
@@ -65,12 +78,12 @@ class Container:
 
     async def step_deployment(self, user_id: str, deployment_id: str):
         dep = await self.get_deployment.execute(user_id, deployment_id)
-        runner = self.step_paper if dep.mode == DeploymentMode.PAPER else self.step_live
+        runner = self.step_paper if dep.mode.is_sim_paper else self.step_live
         return await runner.execute(user_id, deployment_id)
 
     async def reconcile_deployment(self, user_id: str, deployment_id: str):
         dep = await self.get_deployment.execute(user_id, deployment_id)
-        runner = self.reconcile_paper if dep.mode == DeploymentMode.PAPER else self.reconcile_live
+        runner = self.reconcile_paper if dep.mode.is_sim_paper else self.reconcile_live
         return await runner.execute(user_id, deployment_id)
 
     async def create_indexes(self) -> None:
@@ -88,6 +101,7 @@ def build_container(
     *,
     store: ExecutionStore | None = None,
     strategies: StrategyGateway | None = None,
+    backtester: BacktesterGateway | None = None,
     feed: MarketDataFeed | None = None,
     paper_broker: BrokerGateway | None = None,
     live_broker: BrokerGateway | None = None,
@@ -104,6 +118,11 @@ def build_container(
     quote_hub = quote_hub or QuoteHub()
     strategies = strategies or StrategiesHttpGateway(
         settings.strategies_url,
+        settings.ingest_service_key.get_secret_value(),
+        timeout=settings.http_timeout_seconds,
+    )
+    backtester = backtester or BacktesterHttpGateway(
+        settings.backtester_url,
         settings.ingest_service_key.get_secret_value(),
         timeout=settings.http_timeout_seconds,
     )
@@ -133,6 +152,16 @@ def build_container(
         paper_broker=paper_broker,
         live_broker=live_broker,
         create_deployment=CreateDeployment(store, strategies, clock, ids),
+        create_from_backtest=CreateDeploymentFromBacktest(
+            store, backtester, strategies, clock, ids
+        ),
+        get_preflight=GetDeploymentPreflight(store, live_broker, feed, strategies, clock),
+        sync_preflight_candles=SyncPreflightWarmupCandles(store, live_broker, clock, ids),
+        start_broker_demo=StartBrokerDemo(
+            store, live_broker, feed, strategies, clock, ids, audit=recorder
+        ),
+        flatten_deployment=FlattenDeployment(store, live_broker, clock, ids, audit=recorder),
+        get_parity=GetDeploymentParity(store, backtester),
         start_paper=StartPaper(store, clock, ids, strategies=strategies),
         pause_deployment=PauseDeployment(store, live_broker, clock, ids),
         promote_to_live=PromoteToLive(

@@ -93,3 +93,5 @@ class PendingCommandRef:
     volume_lots: Decimal
     sl: Decimal | None = None
     tp: Decimal | None = None
+    action: str = "OPEN_MARKET"
+    position_ticket: int | None = None

@@ -11,12 +11,19 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING, IndexModel
 
 from execution_service.domain.circuit_breaker import CircuitBreaker
-from execution_service.domain.deployment import Deployment, DeploymentMode, DeploymentStatus
+from execution_service.domain.deployment import (
+    DemoMandate,
+    Deployment,
+    DeploymentMode,
+    DeploymentStatus,
+)
 from execution_service.domain.kill_switch import KillSwitchState
 from execution_service.domain.ledger import GENESIS_HASH, SessionRecord, build_session_record
 from execution_service.domain.mandate import Mandate
 from execution_service.domain.models import PendingCommandRef
+from execution_service.domain.position_manager import PositionManagementState
 from execution_service.domain.reconcile import ExpectedPositionView
+from execution_service.domain.sizing import ExecutionGuards, RiskConfig
 from trading_shared.mongo import ensure_indexes
 
 
@@ -224,14 +231,87 @@ class MongoExecutionStore:
             "strategy_kind": dep.strategy_kind,
             "definition_sha256": dep.definition_sha256,
             "symbol": dep.symbol,
+            "canonical_symbol": dep.effective_canonical_symbol,
+            "broker_symbol": dep.effective_broker_symbol,
+            "magic_number": dep.magic_number,
             "timeframe": dep.timeframe,
             "account_ref": dep.account_ref,
             "mode": dep.mode.value,
             "status": dep.status.value,
             "min_paper_trades": dep.min_paper_trades,
             "paper_trades_count": dep.paper_trades_count,
+            "sim_paper_trades_count": dep.sim_paper_trades_count,
+            "consecutive_losses": dep.consecutive_losses,
             "daily_realized_loss_usd": Decimal128(dep.daily_realized_loss_usd),
             "daily_loss_date": dep.daily_loss_date,
+            "baseline_backtest_run_id": dep.baseline_backtest_run_id,
+            "required_warmup_bars": dep.required_warmup_bars,
+            "required_htf_timeframes": list(dep.required_htf_timeframes),
+            "allow_min_lot_floor_override": dep.allow_min_lot_floor_override,
+            "risk_config": (
+                None
+                if dep.risk_config is None
+                else {
+                    "sl_mode": dep.risk_config.sl_mode,
+                    "sl_atr_mult": _d128(dep.risk_config.sl_atr_mult),
+                    "sl_pips": _d128(dep.risk_config.sl_pips),
+                    "tp_mode": dep.risk_config.tp_mode,
+                    "target_rr": _d128(dep.risk_config.target_rr),
+                    "tp_atr_mult": _d128(dep.risk_config.tp_atr_mult),
+                    "tp_pips": _d128(dep.risk_config.tp_pips),
+                    "sizing_mode": dep.risk_config.sizing_mode,
+                    "fixed_lots": _d128(dep.risk_config.fixed_lots),
+                    "risk_pct": _d128(dep.risk_config.risk_pct),
+                    "risk_usd": _d128(dep.risk_config.risk_usd),
+                    "be_trigger_r": _d128(dep.risk_config.be_trigger_r),
+                    "be_offset_pips": Decimal128(dep.risk_config.be_offset_pips),
+                    "trail_mode": dep.risk_config.trail_mode,
+                    "trail_atr_mult": _d128(dep.risk_config.trail_atr_mult),
+                    "trail_r_mult": _d128(dep.risk_config.trail_r_mult),
+                }
+            ),
+            "execution_guards": (
+                None
+                if dep.execution_guards is None
+                else {
+                    "session_start_utc": dep.execution_guards.session_start_utc,
+                    "session_end_utc": dep.execution_guards.session_end_utc,
+                    "max_spread_pips": _d128(dep.execution_guards.max_spread_pips),
+                    "max_spread_to_sl_ratio": Decimal128(
+                        dep.execution_guards.max_spread_to_sl_ratio
+                    ),
+                }
+            ),
+            "demo_mandate": (
+                None
+                if dep.demo_mandate is None
+                else {
+                    "max_daily_loss_usd": Decimal128(dep.demo_mandate.max_daily_loss_usd),
+                    "max_position_lots": Decimal128(dep.demo_mandate.max_position_lots),
+                    "max_open_positions": dep.demo_mandate.max_open_positions,
+                    "max_consecutive_losses": dep.demo_mandate.max_consecutive_losses,
+                    "auto_pause_on_breach": dep.demo_mandate.auto_pause_on_breach,
+                    "allow_min_lot_floor_override": dep.demo_mandate.allow_min_lot_floor_override,
+                }
+            ),
+            "position_states": [
+                {
+                    "deployment_id": ps.deployment_id,
+                    "position_ticket": ps.position_ticket,
+                    "symbol": ps.symbol,
+                    "side": ps.side,
+                    "entry_price": Decimal128(ps.entry_price),
+                    "initial_sl": _d128(ps.initial_sl),
+                    "initial_risk_dist": _d128(ps.initial_risk_dist),
+                    "current_sl": _d128(ps.current_sl),
+                    "current_tp": _d128(ps.current_tp),
+                    "be_triggered": ps.be_triggered,
+                    "be_triggered_at": ps.be_triggered_at,
+                    "last_modify_command_id": ps.last_modify_command_id,
+                    "updated_at": ps.updated_at,
+                }
+                for ps in dep.position_states
+            ],
             "open_positions": [
                 {
                     "position_ticket": p.position_ticket,
@@ -253,12 +333,17 @@ class MongoExecutionStore:
                     "volume_lots": Decimal128(pc.volume_lots),
                     "sl": _d128(pc.sl),
                     "tp": _d128(pc.tp),
+                    "action": pc.action,
+                    "position_ticket": pc.position_ticket,
                 }
                 for pc in dep.pending_commands
             ],
             "active_mandate_id": dep.active_mandate_id,
             "has_unresolved_mismatch": dep.has_unresolved_mismatch,
             "last_bar_time": dep.last_bar_time,
+            "last_evaluated_bar_time": dep.last_evaluated_bar_time,
+            "last_managed_at": dep.last_managed_at,
+            "runner_error": dep.runner_error,
             "last_error": dep.last_error,
             "circuit_breaker": {
                 "failure_count": dep.circuit_breaker.failure_count,
@@ -272,6 +357,9 @@ class MongoExecutionStore:
     @staticmethod
     def _dep_from_doc(doc: dict[str, Any]) -> Deployment:
         cb = doc.get("circuit_breaker") or {}
+        rc_raw = doc.get("risk_config")
+        eg_raw = doc.get("execution_guards")
+        dm_raw = doc.get("demo_mandate")
         return Deployment(
             id=doc["_id"],
             user_id=doc["user_id"],
@@ -282,14 +370,89 @@ class MongoExecutionStore:
             strategy_kind=doc.get("strategy_kind", "template"),
             definition_sha256=doc.get("definition_sha256"),
             symbol=doc["symbol"],
+            canonical_symbol=doc.get("canonical_symbol", doc["symbol"]),
+            broker_symbol=doc.get("broker_symbol", doc["symbol"]),
+            magic_number=int(doc.get("magic_number", 3001)),
             timeframe=doc["timeframe"],
             account_ref=doc["account_ref"],
             mode=DeploymentMode(doc["mode"]),
             status=DeploymentStatus(doc["status"]),
             min_paper_trades=doc["min_paper_trades"],
             paper_trades_count=doc["paper_trades_count"],
+            sim_paper_trades_count=int(doc.get("sim_paper_trades_count", 0)),
+            consecutive_losses=int(doc.get("consecutive_losses", 0)),
             daily_realized_loss_usd=doc["daily_realized_loss_usd"].to_decimal(),
             daily_loss_date=doc["daily_loss_date"],
+            baseline_backtest_run_id=doc.get("baseline_backtest_run_id"),
+            required_warmup_bars=int(doc.get("required_warmup_bars", 25)),
+            required_htf_timeframes=tuple(doc.get("required_htf_timeframes", ())),
+            allow_min_lot_floor_override=bool(doc.get("allow_min_lot_floor_override", False)),
+            risk_config=(
+                None
+                if rc_raw is None
+                else RiskConfig(
+                    sl_mode=rc_raw.get("sl_mode", "atr_multiple"),
+                    sl_atr_mult=_dec(rc_raw.get("sl_atr_mult")),
+                    sl_pips=_dec(rc_raw.get("sl_pips")),
+                    tp_mode=rc_raw.get("tp_mode", "rr_multiple"),
+                    target_rr=_dec(rc_raw.get("target_rr")),
+                    tp_atr_mult=_dec(rc_raw.get("tp_atr_mult")),
+                    tp_pips=_dec(rc_raw.get("tp_pips")),
+                    sizing_mode=rc_raw.get("sizing_mode", "fixed_lots"),
+                    fixed_lots=_dec(rc_raw.get("fixed_lots")),
+                    risk_pct=_dec(rc_raw.get("risk_pct")),
+                    risk_usd=_dec(rc_raw.get("risk_usd")),
+                    be_trigger_r=_dec(rc_raw.get("be_trigger_r")),
+                    be_offset_pips=_dec(rc_raw.get("be_offset_pips")) or Decimal("0"),
+                    trail_mode=rc_raw.get("trail_mode", "none"),
+                    trail_atr_mult=_dec(rc_raw.get("trail_atr_mult")),
+                    trail_r_mult=_dec(rc_raw.get("trail_r_mult")),
+                )
+            ),
+            execution_guards=(
+                None
+                if eg_raw is None
+                else ExecutionGuards(
+                    session_start_utc=eg_raw.get("session_start_utc"),
+                    session_end_utc=eg_raw.get("session_end_utc"),
+                    max_spread_pips=_dec(eg_raw.get("max_spread_pips")),
+                    max_spread_to_sl_ratio=(
+                        _dec(eg_raw.get("max_spread_to_sl_ratio")) or Decimal("0.15")
+                    ),
+                )
+            ),
+            demo_mandate=(
+                None
+                if dm_raw is None
+                else DemoMandate(
+                    max_daily_loss_usd=dm_raw["max_daily_loss_usd"].to_decimal(),
+                    max_position_lots=dm_raw["max_position_lots"].to_decimal(),
+                    max_open_positions=int(dm_raw["max_open_positions"]),
+                    max_consecutive_losses=int(dm_raw["max_consecutive_losses"]),
+                    auto_pause_on_breach=bool(dm_raw.get("auto_pause_on_breach", True)),
+                    allow_min_lot_floor_override=bool(
+                        dm_raw.get("allow_min_lot_floor_override", False)
+                    ),
+                )
+            ),
+            position_states=tuple(
+                PositionManagementState(
+                    deployment_id=ps["deployment_id"],
+                    position_ticket=int(ps["position_ticket"]),
+                    symbol=ps["symbol"],
+                    side=ps["side"],
+                    entry_price=ps["entry_price"].to_decimal(),
+                    initial_sl=_dec(ps.get("initial_sl")),
+                    initial_risk_dist=_dec(ps.get("initial_risk_dist")),
+                    current_sl=_dec(ps.get("current_sl")),
+                    current_tp=_dec(ps.get("current_tp")),
+                    be_triggered=bool(ps.get("be_triggered", False)),
+                    be_triggered_at=ps.get("be_triggered_at"),
+                    last_modify_command_id=ps.get("last_modify_command_id"),
+                    updated_at=ps.get("updated_at"),
+                )
+                for ps in doc.get("position_states", [])
+            ),
             open_positions=tuple(
                 ExpectedPositionView(
                     position_ticket=p["position_ticket"],
@@ -311,12 +474,17 @@ class MongoExecutionStore:
                     volume_lots=pc["volume_lots"].to_decimal(),
                     sl=_dec(pc.get("sl")),
                     tp=_dec(pc.get("tp")),
+                    action=pc.get("action", "OPEN_MARKET"),
+                    position_ticket=pc.get("position_ticket"),
                 )
                 for pc in doc.get("pending_commands", [])
             ),
             active_mandate_id=doc.get("active_mandate_id"),
             has_unresolved_mismatch=doc.get("has_unresolved_mismatch", False),
             last_bar_time=doc.get("last_bar_time"),
+            last_evaluated_bar_time=doc.get("last_evaluated_bar_time"),
+            last_managed_at=doc.get("last_managed_at"),
+            runner_error=doc.get("runner_error"),
             last_error=doc.get("last_error"),
             circuit_breaker=CircuitBreaker(
                 failure_count=cb.get("failure_count", 0),

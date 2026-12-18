@@ -212,6 +212,16 @@ async def get_internal_rigor_run(
     )
 
 
+@router.get("/internal/runs/{run_id}", dependencies=[Depends(_require_service_key)])
+async def get_internal_run_detail(
+    run_id: str,
+    user_id: str = Query(min_length=1),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[RunEnvelope]:
+    run = await container.get_run.execute(user_id, run_id)
+    return ok(RunEnvelope(run=BacktestRunDetailOut.from_domain(run)), container.settings.version)
+
+
 @router.get("/runs")
 async def list_runs(
     params: PageParams = Depends(page_params),

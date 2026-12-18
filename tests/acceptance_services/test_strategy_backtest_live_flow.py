@@ -214,7 +214,41 @@ async def test_spec003_end_to_end_strategy_backtest_paper_live_halt_and_isolatio
         f"{EXECUTION}/deployments/{dep_id}/step", headers=alice.headers
     )
     assert paper_step.status_code == 200, paper_step.text
-    assert paper_step.json()["data"]["deployment"]["paper_trades_count"] == 1
+    assert paper_step.json()["data"]["deployment"]["paper_trades_count"] == 0
+    assert paper_step.json()["data"]["deployment"]["sim_paper_trades_count"] == 1
+
+    # D1: sim_paper never satisfies min_paper_trades; create a min_paper_trades=0 deployment for live checks
+    still_blocked = await stack.execution.post(
+        f"{EXECUTION}/deployments/{dep_id}/promote-live",
+        json={
+            "expected_trade_mode": "demo",
+            "max_daily_loss_usd": "200.00",
+            "max_position_lots": "0.15",
+            "max_open_positions": 2,
+            "allowed_symbols": ["EURUSD"],
+            "expires_at": exp_iso,
+            "consent_phrase": "promote-live",
+        },
+        headers=alice.headers,
+    )
+    assert still_blocked.status_code == 409
+    assert still_blocked.json()["error"]["code"] == "PROMOTION_GATE_REJECTED"
+
+    dep_live_resp = await stack.execution.post(
+        f"{EXECUTION}/deployments",
+        json={
+            "name": "EURUSD Live Direct",
+            "strategy_id": strat_id,
+            "strategy_version_id": ver_id,
+            "symbol": "EURUSD",
+            "timeframe": "M15",
+            "account_ref": ACCOUNT_REF,
+            "min_paper_trades": 0,
+        },
+        headers=alice.headers,
+    )
+    assert dep_live_resp.status_code == 201
+    dep_id = dep_live_resp.json()["data"]["deployment"]["id"]
 
     # 7. Promote to live (demo Mandate clamps lots 0.30 -> 0.15) & enforce trade_mode match
     real_mismatch = await stack.execution.post(

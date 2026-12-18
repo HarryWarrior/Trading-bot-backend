@@ -38,6 +38,7 @@ class PaperBrokerGateway:
         volume_lots: Decimal,
         sl: Decimal | None,
         tp: Decimal | None,
+        magic: int = 3001,
     ) -> BrokerPlacementResult:
         self._ticket_seq += 1
         ticket = self._ticket_seq
@@ -50,6 +51,7 @@ class PaperBrokerGateway:
             open_price=Decimal("1.10000"),
             sl=sl,
             tp=tp,
+            magic=magic,
             comment=f"TB:{command_id[:20]}",
         )
         return BrokerPlacementResult(
@@ -72,6 +74,7 @@ class PaperBrokerGateway:
         position_ticket: int,
         symbol: str,
         volume_lots: Decimal,
+        magic: int = 3001,
     ) -> BrokerPlacementResult:
         book = self._positions.setdefault((user_id, account_ref), {})
         book.pop(position_ticket, None)

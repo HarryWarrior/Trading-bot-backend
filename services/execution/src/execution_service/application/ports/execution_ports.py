@@ -110,6 +110,10 @@ class BrokerGateway(Protocol):
     ) -> list[BrokerPositionView]: ...
 
 
+class BacktesterGateway(Protocol):
+    async def get_run(self, user_id: str, run_id: str) -> dict[str, Any] | None: ...
+
+
 class Clock(Protocol):
     def now(self) -> datetime: ...
 
