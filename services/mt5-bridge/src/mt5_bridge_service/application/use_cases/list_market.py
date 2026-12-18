@@ -63,8 +63,14 @@ class ListPositions:
         self._markets = markets
 
     async def execute(
-        self, user_id: str, *, account_ref: str | None = None
+        self,
+        user_id: str,
+        *,
+        account_ref: str | None = None,
+        magic: int | None = None,
     ) -> list[OpenPositionSnapshot]:
         return await self._markets.list_positions(
-            user_id, account_ref=account_ref.strip() if account_ref else None
+            user_id,
+            account_ref=account_ref.strip() if account_ref else None,
+            magic=magic,
         )

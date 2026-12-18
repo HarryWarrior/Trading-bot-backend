@@ -343,6 +343,8 @@ def test_heartbeat_upserts_account_and_lists_status(client, clock):
         "margin_mode": None,
         "broker_timezone": None,
         "live_armed": False,
+        "order_execution_enabled": True,
+        "allow_real_execution": False,
         "last_heartbeat": "2026-01-01T12:00:00Z",
         "last_deal_at": None,
         "status": "connected",

@@ -54,6 +54,7 @@ class MarketRepository(Protocol):
         user_id: str,
         *,
         account_ref: str | None = None,
+        magic: int | None = None,
     ) -> list[OpenPositionSnapshot]:
         """List latest open position snapshots for ``user_id`` ordered by ``ticket``."""
         ...

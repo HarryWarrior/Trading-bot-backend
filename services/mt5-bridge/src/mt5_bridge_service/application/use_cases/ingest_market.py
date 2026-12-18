@@ -39,6 +39,11 @@ class RawQuoteInput:
     volume_step: Decimal
     volume_max: Decimal
     tick_time: datetime
+    tick_size: Decimal | None = None
+    tick_value: Decimal | None = None
+    stops_level: int = 0
+    freeze_level: int = 0
+    market_open: bool = True
 
 
 @dataclass(frozen=True)
@@ -122,6 +127,11 @@ class IngestMarket:
                     volume_max=q.volume_max,
                     tick_time=_normalize_utc(q.tick_time, converter, "quote.tick_time"),
                     received_at=now,
+                    tick_size=q.tick_size,
+                    tick_value=q.tick_value,
+                    stops_level=q.stops_level,
+                    freeze_level=q.freeze_level,
+                    market_open=q.market_open,
                 )
                 for q in quotes
             ]

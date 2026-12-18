@@ -47,6 +47,8 @@ class MongoAccountRepository:
                     "trade_mode": account.trade_mode,
                     "margin_mode": account.margin_mode,
                     "broker_timezone": account.broker_timezone,
+                    "order_execution_enabled": account.order_execution_enabled,
+                    "allow_real_execution": account.allow_real_execution,
                     "last_heartbeat": account.last_heartbeat,
                     "updated_at": now,
                 },
@@ -101,6 +103,8 @@ class MongoAccountRepository:
             margin_mode=doc.get("margin_mode"),
             broker_timezone=doc.get("broker_timezone"),
             live_armed=bool(doc.get("live_armed", False)),
+            order_execution_enabled=bool(doc.get("order_execution_enabled", True)),
+            allow_real_execution=bool(doc.get("allow_real_execution", False)),
         )
 
 

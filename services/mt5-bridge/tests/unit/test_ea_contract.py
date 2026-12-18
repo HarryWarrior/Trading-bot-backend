@@ -471,3 +471,22 @@ def test_ea_fetch_candles_is_readonly_and_trading_enforces_enable_order_executio
     assert "EnableOrderExecution" in poll
     assert poll.index("ExecuteFetchCandlesCommand(") < poll.index("EnableOrderExecution")
     assert "Order execution disabled in EA" in source
+
+
+def test_ea_v21_demo_lock_multi_tf_and_magic_flatten_contract():
+    source = _ea_source()
+    functions = _ea_functions()
+    assert '#property version     "2.10"' in source
+    assert re.search(r"input\s+bool\s+EnableOrderExecution\s*=\s*false\s*;", source)
+    assert re.search(r"input\s+bool\s+AllowDemoExecution\s*=\s*true\s*;", source)
+    assert re.search(r"input\s+bool\s+AllowRealAccountExecution\s*=\s*false\s*;", source)
+    assert re.search(r"input\s+string\s+StreamTimeframes\s*=", source)
+    assert "ACCOUNT_TRADE_MODE_REAL" in source
+    assert "Real account execution locked (AllowRealAccountExecution=false)" in source
+    poll = functions["PollAndExecuteCommand"]
+    assert "POSITION_MAGIC" in poll
+    assert "SYMBOL_TRADE_TICK_SIZE" in source
+    assert "SYMBOL_TRADE_TICK_VALUE" in source
+    assert "SYMBOL_TRADE_STOPS_LEVEL" in source
+    assert "SYMBOL_TRADE_FREEZE_LEVEL" in source
+    assert "SYMBOL_TRADE_MODE" in source
