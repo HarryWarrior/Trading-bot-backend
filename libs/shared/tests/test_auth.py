@@ -48,8 +48,13 @@ def _build_app() -> FastAPI:
 
 def test_valid_token_returns_current_user():
     assert decode_access_token(_token(), SECRET) == CurrentUser(
-        id="user-1", email="user@mail.com", role="user"
+        id="user-1", email="user@mail.com", role="user", account_kind="standard"
     )
+
+
+def test_account_kind_claim_is_parsed():
+    user = decode_access_token(_token(account_kind="discovery_sandbox"), SECRET)
+    assert user.account_kind == "discovery_sandbox"
 
 
 def test_expired_token_is_rejected():

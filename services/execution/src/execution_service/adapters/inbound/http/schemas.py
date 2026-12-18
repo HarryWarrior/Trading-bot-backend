@@ -10,12 +10,167 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 from execution_service.application.use_cases.coordinator import StepResult
 from execution_service.domain.capabilities import BrokerCapabilities
-from execution_service.domain.deployment import Deployment
+from execution_service.domain.deployment import DemoMandate, Deployment
 from execution_service.domain.kill_switch import KillSwitchState
 from execution_service.domain.ledger import SessionRecord
 from execution_service.domain.models import PendingCommandRef
+from execution_service.domain.parity import ActualDemoMetrics, BaselineMetrics, ParityDriftReport
+from execution_service.domain.position_manager import PositionManagementState
+from execution_service.domain.preflight import PreflightCheck, PreflightReport
 from execution_service.domain.reconcile import BookMismatch, ExpectedPositionView
 from execution_service.domain.risk_guard import ClampEvent
+from execution_service.domain.sizing import ExecutionGuards, RiskConfig
+
+
+def _d_opt(val: float | None) -> Decimal | None:
+    return None if val is None else Decimal(str(val))
+
+
+def _f_opt(val: Decimal | None) -> float | None:
+    return None if val is None else float(val)
+
+
+class RiskConfigSchema(BaseModel):
+    sl_mode: Literal["atr_multiple", "pips"] = "atr_multiple"
+    sl_atr_mult: float | None = Field(default=None, gt=0)
+    sl_pips: float | None = Field(default=None, gt=0)
+    tp_mode: Literal["rr_multiple", "atr_multiple", "pips"] = "rr_multiple"
+    target_rr: float | None = Field(default=None, gt=0)
+    tp_atr_mult: float | None = Field(default=None, gt=0)
+    tp_pips: float | None = Field(default=None, gt=0)
+    sizing_mode: Literal["fixed_lots", "risk_pct_equity", "risk_usd_fixed"] = "fixed_lots"
+    fixed_lots: float | None = Field(default=None, gt=0)
+    risk_pct: float | None = Field(default=None, gt=0, le=100)
+    risk_usd: float | None = Field(default=None, gt=0)
+    be_trigger_r: float | None = Field(default=None, gt=0)
+    be_offset_pips: float = Field(default=0.0, ge=0)
+    trail_mode: Literal["none", "atr", "r_multiple"] = "none"
+    trail_atr_mult: float | None = Field(default=None, gt=0)
+    trail_r_mult: float | None = Field(default=None, gt=0)
+
+    def to_domain(self) -> RiskConfig:
+        sl_atr = _d_opt(self.sl_atr_mult)
+        if self.sl_mode == "atr_multiple" and sl_atr is None:
+            sl_atr = Decimal("1.5")
+        target_rr = _d_opt(self.target_rr)
+        if self.tp_mode == "rr_multiple" and target_rr is None:
+            target_rr = Decimal("2.0")
+        fixed_lots = _d_opt(self.fixed_lots)
+        if self.sizing_mode == "fixed_lots" and fixed_lots is None:
+            fixed_lots = Decimal("0.10")
+        return RiskConfig(
+            sl_mode=self.sl_mode,
+            sl_atr_mult=sl_atr,
+            sl_pips=_d_opt(self.sl_pips),
+            tp_mode=self.tp_mode,
+            target_rr=target_rr,
+            tp_atr_mult=_d_opt(self.tp_atr_mult),
+            tp_pips=_d_opt(self.tp_pips),
+            sizing_mode=self.sizing_mode,
+            fixed_lots=fixed_lots,
+            risk_pct=_d_opt(self.risk_pct),
+            risk_usd=_d_opt(self.risk_usd),
+            be_trigger_r=_d_opt(self.be_trigger_r),
+            be_offset_pips=Decimal(str(self.be_offset_pips)),
+            trail_mode=self.trail_mode,
+            trail_atr_mult=_d_opt(self.trail_atr_mult),
+            trail_r_mult=_d_opt(self.trail_r_mult),
+        )
+
+    @classmethod
+    def from_domain(cls, rc: RiskConfig) -> RiskConfigSchema:
+        return cls(
+            sl_mode=rc.sl_mode,
+            sl_atr_mult=_f_opt(rc.sl_atr_mult),
+            sl_pips=_f_opt(rc.sl_pips),
+            tp_mode=rc.tp_mode,
+            target_rr=_f_opt(rc.target_rr),
+            tp_atr_mult=_f_opt(rc.tp_atr_mult),
+            tp_pips=_f_opt(rc.tp_pips),
+            sizing_mode=rc.sizing_mode,
+            fixed_lots=_f_opt(rc.fixed_lots),
+            risk_pct=_f_opt(rc.risk_pct),
+            risk_usd=_f_opt(rc.risk_usd),
+            be_trigger_r=_f_opt(rc.be_trigger_r),
+            be_offset_pips=float(rc.be_offset_pips),
+            trail_mode=rc.trail_mode,
+            trail_atr_mult=_f_opt(rc.trail_atr_mult),
+            trail_r_mult=_f_opt(rc.trail_r_mult),
+        )
+
+
+class ExecutionGuardsSchema(BaseModel):
+    session_start_utc: int | None = Field(default=None, ge=0, le=23)
+    session_end_utc: int | None = Field(default=None, ge=0, le=23)
+    max_spread_pips: float | None = Field(default=None, gt=0)
+    max_spread_to_sl_ratio: float = Field(default=0.15, gt=0, le=0.25)
+
+    def to_domain(self) -> ExecutionGuards:
+        return ExecutionGuards(
+            session_start_utc=self.session_start_utc,
+            session_end_utc=self.session_end_utc,
+            max_spread_pips=_d_opt(self.max_spread_pips),
+            max_spread_to_sl_ratio=Decimal(str(self.max_spread_to_sl_ratio)),
+        )
+
+    @classmethod
+    def from_domain(cls, g: ExecutionGuards) -> ExecutionGuardsSchema:
+        return cls(
+            session_start_utc=g.session_start_utc,
+            session_end_utc=g.session_end_utc,
+            max_spread_pips=_f_opt(g.max_spread_pips),
+            max_spread_to_sl_ratio=float(g.max_spread_to_sl_ratio),
+        )
+
+
+class DemoMandateOut(BaseModel):
+    max_daily_loss_usd: float
+    max_position_lots: float
+    max_open_positions: int
+    max_consecutive_losses: int
+    auto_pause_on_breach: bool
+    allow_min_lot_floor_override: bool
+
+    @classmethod
+    def from_domain(cls, m: DemoMandate) -> DemoMandateOut:
+        return cls(
+            max_daily_loss_usd=float(m.max_daily_loss_usd),
+            max_position_lots=float(m.max_position_lots),
+            max_open_positions=m.max_open_positions,
+            max_consecutive_losses=m.max_consecutive_losses,
+            auto_pause_on_breach=m.auto_pause_on_breach,
+            allow_min_lot_floor_override=m.allow_min_lot_floor_override,
+        )
+
+
+class PositionStateOut(BaseModel):
+    position_ticket: int
+    symbol: str
+    side: str
+    entry_price: float
+    initial_sl: float | None
+    initial_risk_dist: float | None
+    current_sl: float | None
+    current_tp: float | None
+    be_triggered: bool
+    be_triggered_at: datetime | None
+    last_modify_command_id: str | None
+
+    @classmethod
+    def from_domain(cls, ps: PositionManagementState) -> PositionStateOut:
+        return cls(
+            position_ticket=ps.position_ticket,
+            symbol=ps.symbol,
+            side=ps.side,
+            entry_price=float(ps.entry_price),
+            initial_sl=_f_opt(ps.initial_sl),
+            initial_risk_dist=_f_opt(ps.initial_risk_dist),
+            current_sl=_f_opt(ps.current_sl),
+            current_tp=_f_opt(ps.current_tp),
+            be_triggered=ps.be_triggered,
+            be_triggered_at=ps.be_triggered_at,
+            last_modify_command_id=ps.last_modify_command_id,
+        )
 
 
 class CreateDeploymentIn(BaseModel):
@@ -25,7 +180,30 @@ class CreateDeploymentIn(BaseModel):
     symbol: str = Field(min_length=1, max_length=32)
     timeframe: str = Field(min_length=2, max_length=16)
     account_ref: str = Field(min_length=3, max_length=128)
-    min_paper_trades: int = Field(default=10, ge=0, le=1000)
+    min_paper_trades: int | None = Field(default=None, ge=0, le=1000)
+    mode_target: Literal["sim_paper", "broker_demo", "paper"] | None = None
+    broker_symbol: str | None = Field(default=None, max_length=32)
+    baseline_backtest_run_id: str | None = Field(default=None, max_length=128)
+    risk_config: RiskConfigSchema | None = None
+    execution_guards: ExecutionGuardsSchema | None = None
+    allow_min_lot_floor_override: bool = False
+
+
+class CreateDeploymentFromBacktestIn(BaseModel):
+    account_ref: str = Field(min_length=3, max_length=128)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    broker_symbol: str | None = Field(default=None, max_length=32)
+    min_paper_trades: int = Field(default=20, ge=0, le=1000)
+    allow_min_lot_floor_override: bool = False
+
+
+class StartBrokerDemoIn(BaseModel):
+    max_daily_loss_usd: Decimal = Field(gt=0)
+    max_position_lots: Decimal = Field(gt=0)
+    max_open_positions: int = Field(ge=1, le=50)
+    max_consecutive_losses: int = Field(ge=1, le=100)
+    auto_pause_on_breach: bool = True
+    allow_min_lot_floor_override: bool = False
 
 
 class PromoteLiveIn(BaseModel):
@@ -70,6 +248,8 @@ class PendingCommandOut(BaseModel):
     symbol: str
     side: str
     volume_lots: float
+    action: str = "OPEN_MARKET"
+    position_ticket: int | None = None
 
     @classmethod
     def from_domain(cls, pc: PendingCommandRef) -> PendingCommandOut:
@@ -79,6 +259,8 @@ class PendingCommandOut(BaseModel):
             symbol=pc.symbol,
             side=pc.side,
             volume_lots=float(pc.volume_lots),
+            action=pc.action,
+            position_ticket=pc.position_ticket,
         )
 
 
@@ -91,18 +273,34 @@ class DeploymentOut(BaseModel):
     strategy_kind: str = "template"
     definition_sha256: str | None = None
     symbol: str
+    canonical_symbol: str
+    broker_symbol: str
+    magic_number: int
     timeframe: str
     account_ref: str
     mode: str
     status: str
     min_paper_trades: int
     paper_trades_count: int
+    sim_paper_trades_count: int
+    consecutive_losses: int
     daily_realized_loss_usd: float
+    baseline_backtest_run_id: str | None = None
+    risk_config: RiskConfigSchema | None = None
+    execution_guards: ExecutionGuardsSchema | None = None
+    required_warmup_bars: int = 25
+    required_htf_timeframes: list[str] = Field(default_factory=list)
+    allow_min_lot_floor_override: bool = False
+    demo_mandate: DemoMandateOut | None = None
+    position_states: list[PositionStateOut] = Field(default_factory=list)
     open_positions: list[OpenPositionOut]
     pending_commands: list[PendingCommandOut]
     active_mandate_id: str | None
     has_unresolved_mismatch: bool
     last_bar_time: datetime | None
+    last_evaluated_bar_time: datetime | None = None
+    last_managed_at: datetime | None = None
+    runner_error: str | None = None
     last_error: str | None
     created_at: datetime | None
     updated_at: datetime | None
@@ -118,18 +316,42 @@ class DeploymentOut(BaseModel):
             strategy_kind=d.strategy_kind,
             definition_sha256=d.definition_sha256,
             symbol=d.symbol,
+            canonical_symbol=d.effective_canonical_symbol,
+            broker_symbol=d.effective_broker_symbol,
+            magic_number=d.magic_number,
             timeframe=d.timeframe,
             account_ref=d.account_ref,
             mode=d.mode.value,
             status=d.status.value,
             min_paper_trades=d.min_paper_trades,
             paper_trades_count=d.paper_trades_count,
+            sim_paper_trades_count=d.sim_paper_trades_count,
+            consecutive_losses=d.consecutive_losses,
             daily_realized_loss_usd=float(d.daily_realized_loss_usd),
+            baseline_backtest_run_id=d.baseline_backtest_run_id,
+            risk_config=(
+                None if d.risk_config is None else RiskConfigSchema.from_domain(d.risk_config)
+            ),
+            execution_guards=(
+                None
+                if d.execution_guards is None
+                else ExecutionGuardsSchema.from_domain(d.execution_guards)
+            ),
+            required_warmup_bars=d.required_warmup_bars,
+            required_htf_timeframes=list(d.required_htf_timeframes),
+            allow_min_lot_floor_override=d.allow_min_lot_floor_override,
+            demo_mandate=(
+                None if d.demo_mandate is None else DemoMandateOut.from_domain(d.demo_mandate)
+            ),
+            position_states=[PositionStateOut.from_domain(ps) for ps in d.position_states],
             open_positions=[OpenPositionOut.from_domain(p) for p in d.open_positions],
             pending_commands=[PendingCommandOut.from_domain(c) for c in d.pending_commands],
             active_mandate_id=d.active_mandate_id,
             has_unresolved_mismatch=d.has_unresolved_mismatch,
             last_bar_time=d.last_bar_time,
+            last_evaluated_bar_time=d.last_evaluated_bar_time,
+            last_managed_at=d.last_managed_at,
+            runner_error=d.runner_error,
             last_error=d.last_error,
             created_at=d.created_at,
             updated_at=d.updated_at,
@@ -138,6 +360,131 @@ class DeploymentOut(BaseModel):
 
 class DeploymentEnvelope(BaseModel):
     deployment: DeploymentOut
+
+
+class PreflightCheckOut(BaseModel):
+    key: str
+    passed: bool
+    reason: str
+    detail: str | None = None
+
+    @classmethod
+    def from_domain(cls, c: PreflightCheck) -> PreflightCheckOut:
+        return cls(key=c.key, passed=c.passed, reason=c.reason, detail=c.detail)
+
+
+class PreflightOut(BaseModel):
+    deployment_id: str
+    ready: bool
+    required_warmup_bars: int
+    available_bars: int
+    blocking_reasons: list[str]
+    checks: dict[str, PreflightCheckOut]
+
+    @classmethod
+    def from_domain(cls, r: PreflightReport) -> PreflightOut:
+        return cls(
+            deployment_id=r.deployment_id,
+            ready=r.ready,
+            required_warmup_bars=r.required_warmup_bars,
+            available_bars=r.available_bars,
+            blocking_reasons=list(r.blocking_reasons),
+            checks={k: PreflightCheckOut.from_domain(v) for k, v in r.checks.items()},
+        )
+
+
+class SyncCandleJobOut(BaseModel):
+    command_id: str
+    broker_command_id: str
+    symbol: str
+    timeframe: str
+    status: str
+
+
+class SyncCandlesOut(BaseModel):
+    deployment_id: str
+    jobs: list[SyncCandleJobOut]
+
+
+class FlattenOut(BaseModel):
+    deployment: DeploymentOut
+    command_id: str
+    broker_command_id: str
+    status: str
+
+
+class BaselineMetricsOut(BaseModel):
+    trades: int
+    win_rate_pct: float
+    avg_r: float
+    expectancy_r: float
+    profit_factor: float
+    assumed_spread_points: float
+    assumed_slippage_points: float
+    return_pct: float
+    max_drawdown_pct: float
+
+    @classmethod
+    def from_domain(cls, b: BaselineMetrics) -> BaselineMetricsOut:
+        return cls(
+            trades=b.trades,
+            win_rate_pct=float(b.win_rate_pct),
+            avg_r=float(b.avg_r),
+            expectancy_r=float(b.expectancy_r),
+            profit_factor=float(b.profit_factor),
+            assumed_spread_points=float(b.assumed_spread_points),
+            assumed_slippage_points=float(b.assumed_slippage_points),
+            return_pct=float(b.return_pct),
+            max_drawdown_pct=float(b.max_drawdown_pct),
+        )
+
+
+class ActualDemoMetricsOut(BaseModel):
+    trades: int
+    win_rate_pct: float
+    avg_r: float
+    expectancy_r: float
+    profit_factor: float
+    actual_avg_spread_points: float
+    actual_avg_slippage_points: float
+    fill_rate_pct: float
+    net_pnl_usd: float
+
+    @classmethod
+    def from_domain(cls, a: ActualDemoMetrics) -> ActualDemoMetricsOut:
+        return cls(
+            trades=a.trades,
+            win_rate_pct=float(a.win_rate_pct),
+            avg_r=float(a.avg_r),
+            expectancy_r=float(a.expectancy_r),
+            profit_factor=float(a.profit_factor),
+            actual_avg_spread_points=float(a.actual_avg_spread_points),
+            actual_avg_slippage_points=float(a.actual_avg_slippage_points),
+            fill_rate_pct=float(a.fill_rate_pct),
+            net_pnl_usd=float(a.net_pnl_usd),
+        )
+
+
+class ParityDriftOut(BaseModel):
+    deployment_id: str
+    baseline_backtest_run_id: str | None
+    status: Literal["in_sync", "mild_drift", "high_drift"]
+    sufficient_sample: bool
+    baseline: BaselineMetricsOut | None
+    actual: ActualDemoMetricsOut
+    reasons: list[str]
+
+    @classmethod
+    def from_domain(cls, p: ParityDriftReport) -> ParityDriftOut:
+        return cls(
+            deployment_id=p.deployment_id,
+            baseline_backtest_run_id=p.baseline_backtest_run_id,
+            status=p.status,
+            sufficient_sample=p.sufficient_sample,
+            baseline=None if p.baseline is None else BaselineMetricsOut.from_domain(p.baseline),
+            actual=ActualDemoMetricsOut.from_domain(p.actual),
+            reasons=list(p.reasons),
+        )
 
 
 class ClampEventOut(BaseModel):

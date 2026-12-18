@@ -24,19 +24,22 @@
 //| file. It only travels in the request header.                     |
 //+------------------------------------------------------------------+
 #property copyright   "Trading Journal"
-#property version     "2.00"
-#property description "MT5 bridge EA: deals, market bars/quotes, open positions, and idempotent commands (spec 003)."
+#property version     "2.10"
+#property description "MT5 bridge EA: deals, multi-TF market bars/quotes, open positions, demo-locked commands (spec 016)."
 
 //--- inputs
-input string ApiUrl                 = "";         // API origin only, e.g. https://api.example.com (no path)
-input string IngestToken            = "";         // Ingest token created in the web app (shown once)
-input bool   AutoServerOffset       = true;       // Detect broker server time offset to UTC
-input int    ServerUtcOffsetMinutes = 0;          // Used only when AutoServerOffset = false
-input string StreamSymbols          = "";         // Comma-separated symbols (empty = chart symbol)
-input ENUM_TIMEFRAMES StreamTimeframe = PERIOD_M15; // Candle timeframe streamed for paper/live
-input bool   EnableOrderExecution   = false;      // Opt-in to poll and execute bridge commands
-input string BrokerTimezone         = "";         // Optional e.g. America/New_York+7
-input int    BackfillBars           = 2000;       // Initial closed candles backfilled per symbol on startup (0 = disabled)
+input string ApiUrl                    = "";         // API origin only, e.g. https://api.example.com (no path)
+input string IngestToken               = "";         // Ingest token created in the web app (shown once)
+input bool   AutoServerOffset          = true;       // Detect broker server time offset to UTC
+input int    ServerUtcOffsetMinutes    = 0;          // Used only when AutoServerOffset = false
+input string StreamSymbols             = "";         // Comma-separated symbols (empty = chart symbol)
+input ENUM_TIMEFRAMES StreamTimeframe  = PERIOD_M15; // Primary candle timeframe streamed
+input string StreamTimeframes          = "";         // Optional comma-separated TFs (e.g. M15,H1); empty = StreamTimeframe
+input bool   EnableOrderExecution      = false;      // Legacy opt-in for non-demo/real accounts
+input bool   AllowDemoExecution        = true;       // Allow bridge commands on MT5 Demo accounts out of the box
+input bool   AllowRealAccountExecution = false;      // Hard lock against Real account execution
+input string BrokerTimezone            = "";         // Optional e.g. America/New_York+7
+input int    BackfillBars              = 2000;       // Initial closed candles backfilled per symbol on startup (0 = disabled)
 
 //--- contract constants (must match the bridge; checked by test_ea_contract.py)
 #define DEALS_PATH            "/api/v1/mt5-bridge/ingest/deals"
@@ -986,17 +989,43 @@ void PushMarketSnapshot()
    string tf_str = TimeframeName(StreamTimeframe);
    string candles_json = "";
    string quotes_json = "";
+   string tfs_raw = TrimText(StreamTimeframes);
    for(int i = 0; i < count; i++)
      {
       string sym = symbols[i];
-      MqlRates rates[];
-      if(CopyRates(sym, StreamTimeframe, 1, 2, rates) > 0)
+      if(tfs_raw == "")
         {
-         for(int b = 0; b < ArraySize(rates); b++)
+         MqlRates rates[];
+         if(CopyRates(sym, StreamTimeframe, 1, 2, rates) > 0)
            {
-            if(candles_json != "")
-               candles_json += ",";
-            candles_json += CandleJson(sym, tf_str, rates[b], offset);
+            for(int b = 0; b < ArraySize(rates); b++)
+              {
+               if(candles_json != "")
+                  candles_json += ",";
+               candles_json += CandleJson(sym, tf_str, rates[b], offset);
+              }
+           }
+        }
+      else
+        {
+         string tf_parts[];
+         int tf_n = StringSplit(tfs_raw, ',', tf_parts);
+         for(int t = 0; t < tf_n; t++)
+           {
+            string tfs = TrimText(tf_parts[t]);
+            ENUM_TIMEFRAMES tf_enum = StringToTimeframe(tfs);
+            if(tf_enum == PERIOD_CURRENT)
+               continue;
+            MqlRates rates[];
+            if(CopyRates(sym, tf_enum, 1, 2, rates) > 0)
+              {
+               for(int b = 0; b < ArraySize(rates); b++)
+                 {
+                  if(candles_json != "")
+                     candles_json += ",";
+                  candles_json += CandleJson(sym, tfs, rates[b], offset);
+                 }
+              }
            }
         }
       MqlTick tick;
@@ -1005,6 +1034,13 @@ void PushMarketSnapshot()
          if(quotes_json != "")
             quotes_json += ",";
          double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
+         double tick_sz = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+         if(tick_sz <= 0)
+            tick_sz = pt;
+         double tick_val = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+         long stops_lvl = SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL);
+         long freeze_lvl = SymbolInfoInteger(sym, SYMBOL_TRADE_FREEZE_LEVEL);
+         bool mkt_open = (SymbolInfoInteger(sym, SYMBOL_TRADE_MODE) != SYMBOL_TRADE_MODE_DISABLED);
          int spread_pts = pt > 0 ? (int)MathRound((tick.ask - tick.bid) / pt) : (int)SymbolInfoInteger(sym, SYMBOL_SPREAD);
          quotes_json += "{\"symbol\":" + JsonString(sym) +
                         ",\"bid\":\"" + Num(tick.bid) + "\"" +
@@ -1012,9 +1048,14 @@ void PushMarketSnapshot()
                         ",\"spread_points\":" + IntegerToString(spread_pts) +
                         ",\"point\":\"" + Num(pt) + "\"" +
                         ",\"contract_size\":\"" + Num(SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE)) + "\"" +
+                        ",\"tick_size\":\"" + Num(tick_sz) + "\"" +
+                        ",\"tick_value\":\"" + Num(tick_val) + "\"" +
                         ",\"volume_min\":\"" + Num(SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN)) + "\"" +
                         ",\"volume_step\":\"" + Num(SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP)) + "\"" +
                         ",\"volume_max\":\"" + Num(SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX)) + "\"" +
+                        ",\"stops_level\":" + IntegerToString(stops_lvl) +
+                        ",\"freeze_level\":" + IntegerToString(freeze_lvl) +
+                        ",\"market_open\":" + (mkt_open ? "true" : "false") +
                         ",\"tick_time\":\"" + UtcIso(tick.time, offset) + "\"}";
         }
      }
@@ -1228,7 +1269,27 @@ void PollAndExecuteCommand()
       return;
      }
 
-   if(!EnableOrderExecution)
+   long trade_mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   if(trade_mode == ACCOUNT_TRADE_MODE_REAL)
+     {
+      if(!EnableOrderExecution || !AllowRealAccountExecution)
+        {
+         string deny_msg = EnableOrderExecution
+            ? "Real account execution locked (AllowRealAccountExecution=false)"
+            : "Order execution disabled in EA";
+         SendCommandAck(cmd_id, "rejected", 0, deny_msg, 0, 0, 0.0);
+         return;
+        }
+     }
+   else if(trade_mode == ACCOUNT_TRADE_MODE_DEMO)
+     {
+      if(!EnableOrderExecution && !AllowDemoExecution)
+        {
+         SendCommandAck(cmd_id, "rejected", 0, "Order execution disabled in EA", 0, 0, 0.0);
+         return;
+        }
+     }
+   else if(!EnableOrderExecution)
      {
       SendCommandAck(cmd_id, "rejected", 0, "Order execution disabled in EA", 0, 0, 0.0);
       return;
@@ -1299,6 +1360,9 @@ void PollAndExecuteCommand()
          string fsym = PositionGetString(POSITION_SYMBOL);
          if(sym != "" && sym != "*" && fsym != sym)
             continue;
+         long pmagic = PositionGetInteger(POSITION_MAGIC);
+         if(magic > 0 && pmagic != magic)
+            continue;
          MqlTradeRequest freq;
          MqlTradeResult fres;
          ZeroMemory(freq);
@@ -1366,6 +1430,10 @@ void SendHeartbeat()
    if(!g_started || g_stopped)
       return;
    string tz_json = TrimText(BrokerTimezone) == "" ? "null" : JsonString(TrimText(BrokerTimezone));
+   long trade_mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   bool exec_enabled = (trade_mode == ACCOUNT_TRADE_MODE_DEMO)
+      ? (EnableOrderExecution || AllowDemoExecution)
+      : (EnableOrderExecution && (trade_mode != ACCOUNT_TRADE_MODE_REAL || AllowRealAccountExecution));
    string body = "{\"account_login\":" + IntegerToString(g_login) +
                  ",\"server\":" + JsonString(g_server) +
                  ",\"balance\":\"" + Num(AccountInfoDouble(ACCOUNT_BALANCE)) + "\"" +
@@ -1373,7 +1441,9 @@ void SendHeartbeat()
                  ",\"terminal_build\":" + IntegerToString(TerminalInfoInteger(TERMINAL_BUILD)) +
                  ",\"trade_mode\":" + JsonString(TradeModeString()) +
                  ",\"margin_mode\":" + JsonString(MarginModeString()) +
-                 ",\"broker_timezone\":" + tz_json + "}";
+                 ",\"broker_timezone\":" + tz_json +
+                 ",\"order_execution_enabled\":" + (exec_enabled ? "true" : "false") +
+                 ",\"allow_real_execution\":" + (AllowRealAccountExecution ? "true" : "false") + "}";
    string reply = "";
    int status = Post(HEARTBEAT_PATH, body, reply);
    SendOutcome outcome = Classify(status);

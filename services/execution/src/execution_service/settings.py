@@ -18,9 +18,12 @@ class ExecutionSettings(BaseServiceSettings):
     jwt_secret_key: SecretStr
     ingest_service_key: SecretStr
     strategies_url: str = "http://localhost:8006"
+    backtester_url: str = "http://localhost:8007"
     mt5_bridge_url: str = "http://localhost:8005"
     http_timeout_seconds: float = Field(default=10.0, gt=0)
     max_quote_stale_seconds: int = Field(default=300, gt=0)
+    runner_enabled: bool = True
+    runner_tick_seconds: float = Field(default=10.0, gt=0)
     cors_origins: list[str] = ["http://localhost:3000"]
     audit_url: str | None = None
     audit_service_key: SecretStr | None = None

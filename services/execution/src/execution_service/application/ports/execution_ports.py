@@ -26,6 +26,8 @@ class ExecutionStore(Protocol):
 
     async def list_deployments(self, user_id: str) -> list[Deployment]: ...
 
+    async def list_active_deployments(self) -> list[Deployment]: ...
+
     async def save_mandate(self, mandate: Mandate) -> None: ...
 
     async def get_mandate(self, user_id: str, mandate_id: str) -> Mandate | None: ...
@@ -108,6 +110,18 @@ class BrokerGateway(Protocol):
     async def list_open_positions(
         self, user_id: str, account_ref: str
     ) -> list[BrokerPositionView]: ...
+
+
+class BacktesterGateway(Protocol):
+    async def get_run(self, user_id: str, run_id: str) -> dict[str, Any] | None: ...
+
+
+class LeaseRepository(Protocol):
+    async def try_acquire(
+        self, key: str, owner_id: str, ttl_seconds: int, now: datetime
+    ) -> bool: ...
+
+    async def release(self, key: str, owner_id: str) -> None: ...
 
 
 class Clock(Protocol):

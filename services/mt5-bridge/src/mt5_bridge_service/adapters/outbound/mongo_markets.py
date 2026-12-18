@@ -120,6 +120,11 @@ class MongoMarketRepository:
                         "volume_min": Decimal128(q.volume_min),
                         "volume_step": Decimal128(q.volume_step),
                         "volume_max": Decimal128(q.volume_max),
+                        "tick_size": _to_d128(q.tick_size),
+                        "tick_value": _to_d128(q.tick_value),
+                        "stops_level": q.stops_level,
+                        "freeze_level": q.freeze_level,
+                        "market_open": q.market_open,
                         "tick_time": q.tick_time,
                         "received_at": q.received_at,
                     }
@@ -241,10 +246,13 @@ class MongoMarketRepository:
         user_id: str,
         *,
         account_ref: str | None = None,
+        magic: int | None = None,
     ) -> list[OpenPositionSnapshot]:
         query: dict[str, Any] = {"user_id": user_id}
         if account_ref is not None:
             query["account_ref"] = account_ref
+        if magic is not None:
+            query["magic"] = magic
         cursor = self._positions.find(query).sort("ticket", ASCENDING)
         return [self._position_from_doc(doc) async for doc in cursor]
 
@@ -280,6 +288,11 @@ class MongoMarketRepository:
             volume_max=doc["volume_max"].to_decimal(),
             tick_time=doc["tick_time"],
             received_at=doc["received_at"],
+            tick_size=_dec(doc.get("tick_size")),
+            tick_value=_dec(doc.get("tick_value")),
+            stops_level=int(doc.get("stops_level", 0)),
+            freeze_level=int(doc.get("freeze_level", 0)),
+            market_open=bool(doc.get("market_open", True)),
         )
 
     @staticmethod

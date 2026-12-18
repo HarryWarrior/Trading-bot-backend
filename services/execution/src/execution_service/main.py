@@ -10,6 +10,7 @@ from execution_service.adapters.inbound.http.router import (
 )
 from execution_service.adapters.inbound.http.ws_quotes import ws_router
 from execution_service.application.ports.execution_ports import (
+    BacktesterGateway,
     BrokerGateway,
     Clock,
     ExecutionStore,
@@ -31,6 +32,7 @@ def create_app(
     *,
     store: ExecutionStore | None = None,
     strategies: StrategyGateway | None = None,
+    backtester: BacktesterGateway | None = None,
     feed: MarketDataFeed | None = None,
     paper_broker: BrokerGateway | None = None,
     live_broker: BrokerGateway | None = None,
@@ -45,6 +47,7 @@ def create_app(
         settings,
         store=store,
         strategies=strategies,
+        backtester=backtester,
         feed=feed,
         paper_broker=paper_broker,
         live_broker=live_broker,
@@ -57,9 +60,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await container.create_indexes()
+        if settings.runner_enabled:
+            container.runner_loop.start()
         try:
             yield
         finally:
+            if settings.runner_enabled:
+                await container.runner_loop.stop()
             container.close()
 
     app = FastAPI(

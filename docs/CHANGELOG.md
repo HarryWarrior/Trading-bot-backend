@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added (Spec 016)
+- `libs/shared`:
+  - Added `account_kind: str = "standard"` to `CurrentUser` and `decode_access_token` (`trading_shared.auth`) for `Spec 015` discovery sandbox enforcement.
+- `services/backtester`:
+  - Added service-key protected `GET /api/v1/backtester/internal/runs/{run_id}?user_id=...` returning full `BacktestRunDetailOut` (`404` on missing or cross-tenant).
+- `services/execution`:
+  - Added pure `Decimal` domain parity engine: `sizing.py` (`resolve_sl_tp_distances`, `compute_order_volume` across `fixed_lots`/`risk_pct_equity`/`risk_usd_fixed` with live `tick_size`/`tick_value` and `SKIPPED_RISK_TOO_SMALL` vs `allow_min_lot_floor_override`, `evaluate_execution_guards`), `position_manager.py` (monotonic BE + ATR/R-multiple trailing respecting MT5 `stops_level`/`freeze_level`), `preflight.py` (7-check `PreflightReport` + `HigherTimeframeEMA` HTF extraction + `warmup_bars` fallback), `parity.py` (`ParityDriftReport`), and timeframe/FX-weekend awareness in `circuit_breaker.py`.
+  - Added `DeploymentMode.SIM_PAPER` / `BROKER_DEMO`, `DeploymentStatus.DEMO_RUNNING`, `DemoMandate`, deterministic per-deployment `magic_number` (`200000..999999`), `canonical_symbol` → `broker_symbol` aliasing, D1 `sim_paper_trades_count` vs `broker_demo` `paper_trades_count` accounting, D3 `strict_magic` hedging reconciliation, and `403 SANDBOX_EXECUTION_FORBIDDEN` enforcement for `discovery_sandbox` JWTs.
+  - Added `POST /deployments/from-backtest/{run_id}` (with `409 VERSION_SAVE_REQUIRED` drift guard), `GET /deployments/{id}/preflight`, `POST /deployments/{id}/preflight/sync-candles`, `POST /deployments/{id}/start-broker-demo` (`409 ACCOUNT_MODE_MISMATCH` on non-demo + `Spec 009` `execution.demo_*` audit events), `POST /deployments/{id}/flatten`, `GET /deployments/{id}/parity`, `MongoLeaseRepository`, and autonomous `ExecutionRunnerLoop`.
+- `services/mt5-bridge` & `TradingJournalBridge.mq5` v2.1:
+  - Added `order_execution_enabled`/`allow_real_execution` heartbeat telemetry, `tick_size`/`tick_value`/`stops_level`/`freeze_level`/`market_open` quote telemetry, `GET /api/v1/mt5-bridge/accounts/{account_ref}/symbols`, optional `magic` filtering on positions, and EA v2.1 (`AllowDemoExecution=true`, `AllowRealAccountExecution=false`, `StreamTimeframes`, `magic`-scoped `FLATTEN_ALL`).
+
 ### Added (Spec 014)
 - `services/strategies`:
   - Added typed `eval()`-free Declarative Causal Rule AST (`domain/dsl.py`), `StrategyAstValidator` (closed allowlists, AST depth `<= 6`, nodes `<= 64`, indicators `<= 12`, lookback `0..50`, finite `Decimal` constants, `HigherTimeframeEMA.htf > base_timeframe`, `SessionRangeBox` validation, recursive `warmup_bars`, canonical `definition_sha256`, and deterministic `rule_summary_en` / `rule_summary_es`).

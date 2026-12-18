@@ -193,7 +193,7 @@ async def test_spec014_custom_dsl_end_to_end_blueprints_rigor_gate_and_execution
             "symbol": "EURUSD",
             "timeframe": "M15",
             "account_ref": ACCOUNT_REF,
-            "min_paper_trades": 1,
+            "min_paper_trades": 0,
         },
         headers=alice.headers,
     )
@@ -324,7 +324,8 @@ async def test_spec014_custom_dsl_end_to_end_blueprints_rigor_gate_and_execution
     )
     assert stepped_p.status_code == 200, stepped_p.text
     assert stepped_p.json()["data"]["executed_orders"] == 1
-    assert stepped_p.json()["data"]["deployment"]["paper_trades_count"] == 1
+    assert stepped_p.json()["data"]["deployment"]["paper_trades_count"] == 0
+    assert stepped_p.json()["data"]["deployment"]["sim_paper_trades_count"] == 1
 
     exp = (now + timedelta(days=7)).isoformat().replace("+00:00", "Z")
     promoted = await stack.execution.post(

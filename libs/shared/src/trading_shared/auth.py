@@ -17,6 +17,7 @@ class CurrentUser:
     id: str
     email: str
     role: str
+    account_kind: str = "standard"
 
 
 def _unauthenticated(message: str = "Authentication required") -> AppError:
@@ -42,7 +43,9 @@ def decode_access_token(token: str, secret: str) -> CurrentUser:
     sub, email, role = claims.get("sub"), claims.get("email"), claims.get("role")
     if not all(isinstance(value, str) and value for value in (sub, email, role)):
         raise _unauthenticated("Invalid access token")
-    return CurrentUser(id=sub, email=email, role=role)
+    raw_kind = claims.get("account_kind")
+    account_kind = raw_kind if isinstance(raw_kind, str) and raw_kind else "standard"
+    return CurrentUser(id=sub, email=email, role=role, account_kind=account_kind)
 
 
 def current_user_dependency(get_secret: Callable[[], str]) -> Callable[..., CurrentUser]:

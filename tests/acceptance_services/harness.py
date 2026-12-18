@@ -50,6 +50,9 @@ from backtester_service.adapters.outbound.http_gateways import (  # noqa: E402
 from backtester_service.main import create_app as create_backtester_app  # noqa: E402
 from backtester_service.settings import BacktesterSettings  # noqa: E402
 from execution_service.adapters.outbound.http_gateways import (  # noqa: E402
+    BacktesterHttpGateway as ExecutionBacktesterGateway,
+)
+from execution_service.adapters.outbound.http_gateways import (  # noqa: E402
     BridgeMarketDataFeed,
     Mt5BridgeBrokerGateway,
 )
@@ -154,6 +157,7 @@ class Stack:
     mongo: MongoClient
     databases: dict[str, str]
     auth_app: object
+    execution_app: object | None = None
     _counter: list[int] = field(default_factory=lambda: [0])
 
     def new_email(self) -> str:
@@ -343,6 +347,7 @@ async def stack(databases) -> AsyncIterator[Stack]:
         ),
     )
     lazy_backtester_transport.app = backtester_app
+    backtester_transport = httpx.ASGITransport(app=backtester_app)
     quote_hub = QuoteHub()
     execution_app = create_execution_app(
         ExecutionSettings(
@@ -352,9 +357,13 @@ async def stack(databases) -> AsyncIterator[Stack]:
             database_name=names["execution"],
             jwt_secret_key=SECRET,
             ingest_service_key=SERVICE_KEY,
+            runner_enabled=False,
         ),
         strategies=ExecutionStrategiesGateway(
             "http://strategies.test", SERVICE_KEY, transport=strategies_transport
+        ),
+        backtester=ExecutionBacktesterGateway(
+            "http://backtester.test", SERVICE_KEY, transport=backtester_transport
         ),
         feed=BridgeMarketDataFeed(
             "http://bridge.test", SERVICE_KEY, quote_hub=quote_hub, transport=bridge_transport
@@ -404,4 +413,5 @@ async def stack(databases) -> AsyncIterator[Stack]:
             mongo=mongo,
             databases=names,
             auth_app=auth_app,
+            execution_app=execution_app,
         )

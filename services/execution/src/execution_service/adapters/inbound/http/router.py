@@ -12,20 +12,27 @@ from execution_service.adapters.inbound.http.dependencies import get_container
 from execution_service.adapters.inbound.http.schemas import (
     BookMismatchOut,
     CapabilitiesOut,
+    CreateDeploymentFromBacktestIn,
     CreateDeploymentIn,
     DeploymentEnvelope,
     DeploymentEventsOut,
     DeploymentOut,
+    FlattenOut,
     KillSwitchIn,
     KillSwitchOut,
+    ParityDriftOut,
+    PreflightOut,
     PromoteLiveIn,
     ReconcileOut,
     SessionRecordOut,
+    StartBrokerDemoIn,
     StepResultOut,
+    SyncCandleJobOut,
+    SyncCandlesOut,
 )
 from execution_service.bootstrap import Container
 from execution_service.domain.capabilities import get_capabilities
-from execution_service.domain.errors import DomainError
+from execution_service.domain.errors import DomainError, SandboxExecutionForbidden
 from trading_shared.auth import CurrentUser, current_user_dependency
 from trading_shared.envelope import Page, PageParams, SuccessResponse, build_pagination, ok
 from trading_shared.errors import render_error
@@ -38,7 +45,12 @@ router = APIRouter(prefix="/api/v1/execution", tags=["execution"])
 
 def _current_user(request: Request) -> CurrentUser:
     secret = request.app.state.container.settings.jwt_secret_key.get_secret_value()
-    return current_user_dependency(lambda: secret)(request.headers.get("authorization"))
+    user = current_user_dependency(lambda: secret)(request.headers.get("authorization"))
+    if user.account_kind == "discovery_sandbox":
+        raise SandboxExecutionForbidden(
+            "Discovery sandbox accounts cannot access execution endpoints"
+        )
+    return user
 
 
 def _paginate(items: Sequence[T], params: PageParams) -> tuple[list[T], int]:
@@ -76,11 +88,42 @@ async def create_deployment(
         timeframe=body.timeframe,
         account_ref=body.account_ref,
         min_paper_trades=body.min_paper_trades,
+        mode_target=body.mode_target,
+        broker_symbol=body.broker_symbol,
+        baseline_backtest_run_id=body.baseline_backtest_run_id,
+        risk_config=None if body.risk_config is None else body.risk_config.to_domain(),
+        execution_guards=(
+            None if body.execution_guards is None else body.execution_guards.to_domain()
+        ),
+        allow_min_lot_floor_override=body.allow_min_lot_floor_override,
     )
     return ok(
         DeploymentEnvelope(deployment=DeploymentOut.from_domain(dep)),
         container.settings.version,
         "Deployment created",
+    )
+
+
+@router.post("/deployments/from-backtest/{run_id}", status_code=201)
+async def create_deployment_from_backtest(
+    run_id: str,
+    body: CreateDeploymentFromBacktestIn,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[DeploymentEnvelope]:
+    dep = await container.create_from_backtest.execute(
+        user_id=user.id,
+        run_id=run_id,
+        account_ref=body.account_ref,
+        name=body.name,
+        broker_symbol=body.broker_symbol,
+        min_paper_trades=body.min_paper_trades,
+        allow_min_lot_floor_override=body.allow_min_lot_floor_override,
+    )
+    return ok(
+        DeploymentEnvelope(deployment=DeploymentOut.from_domain(dep)),
+        container.settings.version,
+        "Deployment created from backtest",
     )
 
 
@@ -124,6 +167,86 @@ async def start_paper(
         container.settings.version,
         "Paper trading started",
     )
+
+
+@router.get("/deployments/{deployment_id}/preflight")
+async def get_preflight(
+    deployment_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[PreflightOut]:
+    report = await container.get_preflight.execute(user.id, deployment_id)
+    return ok(PreflightOut.from_domain(report), container.settings.version)
+
+
+@router.post("/deployments/{deployment_id}/preflight/sync-candles", status_code=202)
+async def sync_preflight_candles(
+    deployment_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[SyncCandlesOut]:
+    jobs = await container.sync_preflight_candles.execute(user.id, deployment_id)
+    return ok(
+        SyncCandlesOut(
+            deployment_id=deployment_id,
+            jobs=[SyncCandleJobOut(**j) for j in jobs],
+        ),
+        container.settings.version,
+        "Warmup candle sync queued",
+    )
+
+
+@router.post("/deployments/{deployment_id}/start-broker-demo")
+async def start_broker_demo(
+    deployment_id: str,
+    body: StartBrokerDemoIn,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[DeploymentEnvelope]:
+    dep = await container.start_broker_demo.execute(
+        user_id=user.id,
+        deployment_id=deployment_id,
+        max_daily_loss_usd=body.max_daily_loss_usd,
+        max_position_lots=body.max_position_lots,
+        max_open_positions=body.max_open_positions,
+        max_consecutive_losses=body.max_consecutive_losses,
+        auto_pause_on_breach=body.auto_pause_on_breach,
+        allow_min_lot_floor_override=body.allow_min_lot_floor_override,
+    )
+    return ok(
+        DeploymentEnvelope(deployment=DeploymentOut.from_domain(dep)),
+        container.settings.version,
+        "Broker-demo trading started",
+    )
+
+
+@router.post("/deployments/{deployment_id}/flatten")
+async def flatten_deployment(
+    deployment_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[FlattenOut]:
+    res = await container.flatten_deployment.execute(user.id, deployment_id)
+    return ok(
+        FlattenOut(
+            deployment=DeploymentOut.from_domain(res["deployment"]),
+            command_id=res["command_id"],
+            broker_command_id=res["broker_command_id"],
+            status=res["status"],
+        ),
+        container.settings.version,
+        "Flatten command queued",
+    )
+
+
+@router.get("/deployments/{deployment_id}/parity")
+async def get_parity(
+    deployment_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[ParityDriftOut]:
+    report = await container.get_parity.execute(user.id, deployment_id)
+    return ok(ParityDriftOut.from_domain(report), container.settings.version)
 
 
 @router.post("/deployments/{deployment_id}/pause")

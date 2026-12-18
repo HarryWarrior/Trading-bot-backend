@@ -43,6 +43,7 @@ def reconcile_positions(
     actual: list[BrokerPositionView],
     *,
     tracked_magic: int = 3001,
+    strict_magic: bool = False,
 ) -> list[BookMismatch]:
     """Compare expected deployment book against broker positions by MT5 hedging ticket."""
     expected_by_ticket = {e.position_ticket: e for e in expected}
@@ -78,7 +79,11 @@ def reconcile_positions(
             )
 
     for ticket, act in actual_by_ticket.items():
-        belongs_to_bot = act.magic == tracked_magic or act.comment.startswith("TB:")
+        belongs_to_bot = (
+            act.magic == tracked_magic
+            if strict_magic
+            else (act.magic == tracked_magic or act.comment.startswith("TB:"))
+        )
         if belongs_to_bot and ticket not in expected_by_ticket:
             mismatches.append(
                 BookMismatch(

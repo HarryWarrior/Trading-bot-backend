@@ -55,6 +55,11 @@ class QuoteSnapshot:
     volume_max: Decimal
     tick_time: datetime
     received_at: datetime
+    tick_size: Decimal | None = None
+    tick_value: Decimal | None = None
+    stops_level: int = 0
+    freeze_level: int = 0
+    market_open: bool = True
 
     def __post_init__(self) -> None:
         _require_utc(self.tick_time, "tick_time")

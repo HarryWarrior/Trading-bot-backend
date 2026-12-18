@@ -25,6 +25,8 @@ from mt5_bridge_service.adapters.inbound.http.schemas import (
     AccountEnvelope,
     AccountListOut,
     AccountOut,
+    AccountSymbolOut,
+    AccountSymbolsOut,
     ArmAccountIn,
     BrokerCommandOut,
     CandleListOut,
@@ -262,6 +264,24 @@ async def list_accounts(
     return ok(page, container.settings.version)
 
 
+@router.get("/accounts/{account_ref_str}/symbols")
+async def list_account_symbols(
+    account_ref_str: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[AccountSymbolsOut]:
+    account = await container.get_account.execute(user.id, account_ref_str)
+    quotes = await container.list_quotes.execute(user.id, account_ref=account.account_ref)
+    return ok(
+        AccountSymbolsOut(
+            account_ref=account.account_ref,
+            trade_mode=account.trade_mode,
+            items=[AccountSymbolOut.from_domain(q, account.trade_mode) for q in quotes],
+        ),
+        container.settings.version,
+    )
+
+
 @router.get("/candles")
 async def list_candles(
     symbol: str | None = Query(default=None),
@@ -310,11 +330,12 @@ async def list_quotes(
 @router.get("/positions")
 async def list_positions(
     account_ref_q: str | None = Query(default=None, alias="account_ref"),
+    magic: int | None = Query(default=None),
     params: PageParams = Depends(page_params),
     user: CurrentUser = Depends(_current_user),
     container: Container = Depends(get_container),
 ) -> SuccessResponse[Page[OpenPositionOut]]:
-    items = await container.list_positions.execute(user.id, account_ref=account_ref_q)
+    items = await container.list_positions.execute(user.id, account_ref=account_ref_q, magic=magic)
     paged, total = _paginate(items, params)
     page = Page[OpenPositionOut](
         items=[OpenPositionOut.from_domain(p) for p in paged],
@@ -522,10 +543,13 @@ async def internal_get_account(
 async def internal_list_positions(
     account_ref_str: str,
     user_id: str = Query(min_length=1),
+    magic: int | None = Query(default=None),
     _: None = Depends(_require_service_key),
     container: Container = Depends(get_container),
 ) -> SuccessResponse[PositionListOut]:
-    items = await container.list_positions.execute(user_id, account_ref=account_ref_str)
+    items = await container.list_positions.execute(
+        user_id, account_ref=account_ref_str, magic=magic
+    )
     return ok(
         PositionListOut(items=[OpenPositionOut.from_domain(p) for p in items]),
         container.settings.version,

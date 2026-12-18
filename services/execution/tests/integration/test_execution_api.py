@@ -245,20 +245,21 @@ async def test_execution_api_paper_promote_live_halt_and_isolation(mongo_db):
                 "symbol": "EURUSD",
                 "timeframe": "M15",
                 "account_ref": "123@Demo",
-                "min_paper_trades": 1,
+                "min_paper_trades": 0,
             },
             headers=auth("alice"),
         )
         assert created.status_code == 201
         dep_id = created.json()["data"]["deployment"]["id"]
 
-        # Start & step paper
+        # Start & step paper (D1: sim_paper increments sim_paper_trades_count, never paper_trades_count)
         assert (
             await client.post(f"{BASE}/deployments/{dep_id}/start-paper", headers=auth("alice"))
         ).status_code == 200
         step_p = await client.post(f"{BASE}/deployments/{dep_id}/step", headers=auth("alice"))
         assert step_p.status_code == 200
-        assert step_p.json()["data"]["deployment"]["paper_trades_count"] == 1
+        assert step_p.json()["data"]["deployment"]["paper_trades_count"] == 0
+        assert step_p.json()["data"]["deployment"]["sim_paper_trades_count"] == 1
 
         # Promote to live with immutable Mandate (max_position_lots=0.15 clamps 0.50 -> 0.15)
         exp = (datetime.now(UTC) + timedelta(days=7)).isoformat().replace("+00:00", "Z")

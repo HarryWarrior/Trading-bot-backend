@@ -100,3 +100,28 @@ class BrokerUnavailable(DomainError):
 class LedgerTampered(DomainError):
     code = "LEDGER_TAMPERED"
     http_status = 500
+
+
+class VersionSaveRequired(DomainError):
+    code = "VERSION_SAVE_REQUIRED"
+    http_status = 409
+
+
+class PreflightFailed(DomainError):
+    code = "PREFLIGHT_FAILED"
+    http_status = 409
+
+
+class BacktestRunNotFound(DomainError):
+    code = "NOT_FOUND"
+    http_status = 404
+
+
+class BacktestNotCompleted(DomainError):
+    code = "BACKTEST_NOT_COMPLETED"
+    http_status = 409
+
+
+class SandboxExecutionForbidden(DomainError):
+    code = "SANDBOX_EXECUTION_FORBIDDEN"
+    http_status = 403
