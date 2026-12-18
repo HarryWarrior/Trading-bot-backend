@@ -28,6 +28,14 @@ class QuoteData:
     volume_step: Decimal
     volume_max: Decimal
     tick_time: datetime
+    contract_size: Decimal = Decimal("100000")
+    tick_size: Decimal | None = None
+    tick_value: Decimal | None = None
+    pip_size: Decimal | None = None
+    stops_level: int = 0
+    freeze_level: int = 0
+    market_open: bool = True
+    spread_points: int | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +66,9 @@ class AccountInfo:
     balance: Decimal
     equity: Decimal
     status: str
+    order_execution_enabled: bool = True
+    allow_real_execution: bool = False
+    last_heartbeat_at: datetime | None = None
 
 
 @dataclass(frozen=True)
