@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime
-from decimal import Decimal
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
 
 from execution_service.application.ports.execution_ports import (
     BrokerGateway,
     Clock,
     ExecutionStore,
     IdGenerator,
+    JournalGateway,
     MarketDataFeed,
     StrategyGateway,
 )
@@ -28,7 +29,12 @@ from execution_service.application.use_cases.demo_step import step_broker_demo
 from execution_service.domain.circuit_breaker import (
     assess_data_quality,
 )
-from execution_service.domain.deployment import Deployment, DeploymentMode, DeploymentStatus
+from execution_service.domain.deployment import (
+    Deployment,
+    DeploymentMode,
+    DeploymentStatus,
+    PendingSettlement,
+)
 from execution_service.domain.errors import (
     AccountModeMismatch,
     BrokerAmbiguousTimeout,
@@ -721,11 +727,70 @@ class ReconcileDeployment:
         broker: BrokerGateway,
         clock: Clock,
         ids: IdGenerator,
+        *,
+        journal: JournalGateway | None = None,
     ) -> None:
         self._store = store
         self._broker = broker
         self._clock = clock
         self._ids = ids
+        self._journal = journal
+
+    @staticmethod
+    def _compute_r_multiple(snapshot: PendingSettlement, net_pnl_usd: Decimal) -> Decimal | None:
+        if snapshot.initial_sl is None:
+            return None
+        risk_dist = snapshot.initial_risk_dist
+        if (risk_dist is None or risk_dist <= 0) and snapshot.entry_price > 0:
+            risk_dist = abs(snapshot.entry_price - snapshot.initial_sl)
+        if (
+            risk_dist is None
+            or risk_dist <= 0
+            or snapshot.tick_size is None
+            or snapshot.tick_size <= 0
+            or snapshot.tick_value is None
+            or snapshot.tick_value <= 0
+            or snapshot.volume_lots <= 0
+        ):
+            return None
+        initial_risk_usd = (
+            (risk_dist / snapshot.tick_size) * snapshot.tick_value * snapshot.volume_lots
+        )
+        if initial_risk_usd <= 0:
+            return None
+        return (net_pnl_usd / initial_risk_usd).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+    @staticmethod
+    def _build_settlement_snapshot(
+        pos: ExpectedPositionView,
+        pos_state: PositionManagementState | None,
+        now: datetime,
+    ) -> PendingSettlement:
+        initial_sl = pos_state.initial_sl if pos_state is not None else pos.sl
+        initial_risk_dist = pos_state.initial_risk_dist if pos_state is not None else None
+        entry_price = (
+            pos_state.entry_price
+            if pos_state is not None and pos_state.entry_price > 0
+            else pos.entry_price
+        )
+        if (
+            (initial_risk_dist is None or initial_risk_dist <= 0)
+            and initial_sl is not None
+            and entry_price > 0
+        ):
+            initial_risk_dist = abs(entry_price - initial_sl)
+        return PendingSettlement(
+            position_ticket=pos.position_ticket,
+            initial_sl=initial_sl,
+            initial_risk_dist=initial_risk_dist,
+            entry_price=entry_price,
+            volume_lots=pos.volume_lots,
+            tick_value=None if pos_state is None else pos_state.tick_value,
+            tick_size=None if pos_state is None else pos_state.tick_size,
+            side=pos.side,
+            symbol=pos.symbol,
+            closed_detected_at=now,
+        )
 
     async def execute(
         self,
@@ -738,11 +803,33 @@ class ReconcileDeployment:
         if dep is None:
             raise DeploymentNotFound(f"Deployment {deployment_id} not found")
         now = self._clock.now()
+        today_utc = now.astimezone(UTC).date().isoformat()
         positions = list(dep.open_positions)
         pos_states = list(dep.position_states)
+        pending_settlements = list(dep.pending_settlements)
+        settled_tickets = set(dep.settled_position_tickets)
+        settled_order = list(dep.settled_position_tickets)
         remaining_pending: list[PendingCommandRef] = []
         get_cmd = getattr(self._broker, "get_command", None)
         paper_trades_count = dep.paper_trades_count
+        daily_loss_date = today_utc
+        daily_loss = (
+            dep.daily_realized_loss_usd if dep.daily_loss_date == today_utc else Decimal("0.00")
+        )
+        consecutive_losses = dep.consecutive_losses
+
+        def _enqueue_settlement(ticket: int) -> None:
+            t_str = str(ticket)
+            if t_str in settled_tickets:
+                return
+            if any(ps.position_ticket == ticket for ps in pending_settlements):
+                return
+            pos_obj = next((p for p in positions if p.position_ticket == ticket), None)
+            if pos_obj is None:
+                return
+            ps_obj = next((s for s in pos_states if s.position_ticket == ticket), None)
+            pending_settlements.append(self._build_settlement_snapshot(pos_obj, ps_obj, now))
+
         for pc in dep.pending_commands:
             if get_cmd is None:
                 remaining_pending.append(pc)
@@ -752,29 +839,35 @@ class ReconcileDeployment:
                 remaining_pending.append(pc)
                 continue
             if cmd_res.status == "ACKED_DONE" and pc.action == "FLATTEN_ALL":
+                if self._journal is not None:
+                    for p in positions:
+                        _enqueue_settlement(p.position_ticket)
                 if dep.mode == DeploymentMode.BROKER_DEMO:
                     paper_trades_count += len(positions)
                 positions = []
                 pos_states = []
                 continue
             if cmd_res.status == "ACKED_DONE" and pc.action == "CLOSE_POSITION":
+                if self._journal is not None and pc.position_ticket is not None:
+                    _enqueue_settlement(pc.position_ticket)
                 positions = [p for p in positions if p.position_ticket != pc.position_ticket]
                 pos_states = [ps for ps in pos_states if ps.position_ticket != pc.position_ticket]
                 if dep.mode == DeploymentMode.BROKER_DEMO:
                     paper_trades_count += 1
-                await self._store.append_event(
-                    record_id=self._ids.new_id(),
-                    user_id=user_id,
-                    deployment_id=dep.id,
-                    event_type="POSITION_CLOSED",
-                    payload={
-                        "mode": dep.mode.value,
-                        "command_id": pc.command_id,
-                        "position_ticket": pc.position_ticket,
-                        "fill_price": str(cmd_res.fill_price) if cmd_res.fill_price else None,
-                    },
-                    created_at=now,
-                )
+                if self._journal is None:
+                    await self._store.append_event(
+                        record_id=self._ids.new_id(),
+                        user_id=user_id,
+                        deployment_id=dep.id,
+                        event_type="POSITION_CLOSED",
+                        payload={
+                            "mode": dep.mode.value,
+                            "command_id": pc.command_id,
+                            "position_ticket": pc.position_ticket,
+                            "fill_price": str(cmd_res.fill_price) if cmd_res.fill_price else None,
+                        },
+                        created_at=now,
+                    )
                 continue
             if cmd_res.status == "ACKED_DONE" and pc.action == "MODIFY_SL_TP":
                 positions = [
@@ -782,7 +875,40 @@ class ReconcileDeployment:
                     for p in positions
                 ]
                 pos_states = [
-                    replace(ps, current_sl=pc.sl, current_tp=pc.tp)
+                    replace(
+                        ps,
+                        current_sl=pc.sl,
+                        current_tp=pc.tp,
+                        be_triggered=(
+                            ps.be_triggered
+                            or (
+                                pc.sl is not None
+                                and ps.entry_price > 0
+                                and (
+                                    (ps.side.upper() == "BUY" and pc.sl >= ps.entry_price)
+                                    or (ps.side.upper() == "SELL" and pc.sl <= ps.entry_price)
+                                )
+                            )
+                        ),
+                        be_triggered_at=(
+                            ps.be_triggered_at
+                            if ps.be_triggered_at is not None
+                            else (
+                                now
+                                if (
+                                    pc.sl is not None
+                                    and ps.entry_price > 0
+                                    and (
+                                        (ps.side.upper() == "BUY" and pc.sl >= ps.entry_price)
+                                        or (ps.side.upper() == "SELL" and pc.sl <= ps.entry_price)
+                                    )
+                                )
+                                else None
+                            )
+                        ),
+                        last_modify_command_id=None,
+                        updated_at=now,
+                    )
                     if ps.position_ticket == pc.position_ticket
                     else ps
                     for ps in pos_states
@@ -837,6 +963,14 @@ class ReconcileDeployment:
                     open_positions=tuple(positions),
                     position_states=tuple(pos_states),
                     pending_commands=tuple(remaining_pending),
+                    pending_settlements=tuple(pending_settlements),
+                    settled_position_tickets=tuple(settled_order),
+                    daily_realized_loss_usd=daily_loss,
+                    daily_loss_date=daily_loss_date,
+                    consecutive_losses=consecutive_losses,
+                    requires_manual_resume=(
+                        True if dep.mode == DeploymentMode.LIVE else dep.requires_manual_resume
+                    ),
                 )
                 await self._store.save_deployment(reconciling)
                 await self._store.append_event(
@@ -849,6 +983,13 @@ class ReconcileDeployment:
                 )
                 return reconciling, []
             else:
+                if pc.action == "MODIFY_SL_TP" and pc.position_ticket is not None:
+                    pos_states = [
+                        replace(ps, last_modify_command_id=None, updated_at=now)
+                        if ps.position_ticket == pc.position_ticket
+                        else ps
+                        for ps in pos_states
+                    ]
                 await self._store.append_event(
                     record_id=self._ids.new_id(),
                     user_id=user_id,
@@ -859,37 +1000,86 @@ class ReconcileDeployment:
                 )
 
         actual = await self._broker.list_open_positions(user_id, dep.account_ref)
-        if settle_broker_closures and dep.mode == DeploymentMode.BROKER_DEMO:
+        if settle_broker_closures and dep.mode in (DeploymentMode.BROKER_DEMO, DeploymentMode.LIVE):
             actual_tickets = {a.ticket for a in actual}
             still_open: list[ExpectedPositionView] = []
             for p in positions:
                 if p.position_ticket in actual_tickets:
                     still_open.append(p)
                 else:
-                    paper_trades_count += 1
+                    if dep.mode == DeploymentMode.BROKER_DEMO:
+                        paper_trades_count += 1
+                    _enqueue_settlement(p.position_ticket)
                     pos_states = [
                         ps for ps in pos_states if ps.position_ticket != p.position_ticket
                     ]
-                    await self._store.append_event(
-                        record_id=self._ids.new_id(),
-                        user_id=user_id,
-                        deployment_id=dep.id,
-                        event_type="POSITION_CLOSED",
-                        payload={
-                            "mode": dep.mode.value,
-                            "command_id": f"broker-close:{p.position_ticket}",
-                            "position_ticket": p.position_ticket,
-                            "reason": "BROKER_SL_TP_OR_EXTERNAL_CLOSE",
-                        },
-                        created_at=now,
-                    )
+                    if self._journal is None:
+                        await self._store.append_event(
+                            record_id=self._ids.new_id(),
+                            user_id=user_id,
+                            deployment_id=dep.id,
+                            event_type="POSITION_CLOSED",
+                            payload={
+                                "mode": dep.mode.value,
+                                "command_id": f"broker-close:{p.position_ticket}",
+                                "position_ticket": p.position_ticket,
+                                "reason": "BROKER_SL_TP_OR_EXTERNAL_CLOSE",
+                            },
+                            created_at=now,
+                        )
             positions = still_open
+
+        remaining_settlements: list[PendingSettlement] = []
+        if pending_settlements:
+            for snap in pending_settlements:
+                t_str = str(snap.position_ticket)
+                if t_str in settled_tickets:
+                    continue
+                if self._journal is None:
+                    remaining_settlements.append(snap)
+                    continue
+                trade = await self._journal.get_trade_by_position(user_id, dep.account_ref, t_str)
+                if trade is None or trade.source != "mt5":
+                    remaining_settlements.append(snap)
+                    continue
+                net_pnl = trade.net_pnl_usd.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                r_mult = self._compute_r_multiple(snap, net_pnl)
+                trade_close_date = trade.close_time.astimezone(UTC).date().isoformat()
+                if net_pnl < 0 and trade_close_date == today_utc:
+                    daily_loss = (daily_loss + abs(net_pnl)).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                if net_pnl > 0:
+                    consecutive_losses = 0
+                elif net_pnl < 0:
+                    consecutive_losses += 1
+                settled_tickets.add(t_str)
+                settled_order.append(t_str)
+                await self._store.append_event(
+                    record_id=self._ids.new_id(),
+                    user_id=user_id,
+                    deployment_id=dep.id,
+                    event_type="POSITION_CLOSED",
+                    payload={
+                        "mode": dep.mode.value,
+                        "command_id": f"broker-close:{snap.position_ticket}",
+                        "position_ticket": snap.position_ticket,
+                        "net_pnl_usd": str(net_pnl),
+                        "r_multiple": None if r_mult is None else str(r_mult),
+                        "close_time": trade.close_time.astimezone(UTC)
+                        .isoformat()
+                        .replace("+00:00", "Z"),
+                        "settled_from_journal": True,
+                        "reason": "BROKER_SL_TP_OR_EXTERNAL_CLOSE",
+                    },
+                    created_at=now,
+                )
 
         mismatches = reconcile_positions(
             positions,
             actual,
             tracked_magic=dep.magic_number,
-            strict_magic=(dep.mode == DeploymentMode.BROKER_DEMO),
+            strict_magic=(dep.mode in (DeploymentMode.BROKER_DEMO, DeploymentMode.LIVE)),
         )
         if mismatches:
             halted = replace(
@@ -897,8 +1087,16 @@ class ReconcileDeployment:
                 open_positions=tuple(positions),
                 position_states=tuple(pos_states),
                 pending_commands=tuple(remaining_pending),
+                pending_settlements=tuple(remaining_settlements),
+                settled_position_tickets=tuple(settled_order),
                 paper_trades_count=paper_trades_count,
+                daily_realized_loss_usd=daily_loss,
+                daily_loss_date=daily_loss_date,
+                consecutive_losses=consecutive_losses,
                 has_unresolved_mismatch=True,
+                requires_manual_resume=(
+                    True if dep.mode == DeploymentMode.LIVE else dep.requires_manual_resume
+                ),
             )
             await self._store.save_deployment(halted)
             await self._broker.arm_account(user_id, dep.account_ref, False)
@@ -931,7 +1129,12 @@ class ReconcileDeployment:
             open_positions=tuple(positions),
             position_states=tuple(pos_states),
             pending_commands=tuple(remaining_pending),
+            pending_settlements=tuple(remaining_settlements),
+            settled_position_tickets=tuple(settled_order),
             paper_trades_count=paper_trades_count,
+            daily_realized_loss_usd=daily_loss,
+            daily_loss_date=daily_loss_date,
+            consecutive_losses=consecutive_losses,
             has_unresolved_mismatch=False,
             last_error=None,
             updated_at=now,

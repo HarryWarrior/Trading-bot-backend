@@ -628,4 +628,6 @@ class GetDeploymentParity:
             trades=samples,
             orders_queued=orders_queued,
             orders_filled=orders_filled,
+            min_sample_trades=max(1, dep.min_paper_trades),
+            unpriced_closures_count=len(dep.pending_settlements),
         )

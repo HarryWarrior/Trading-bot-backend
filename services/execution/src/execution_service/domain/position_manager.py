@@ -24,6 +24,8 @@ class PositionManagementState:
     be_triggered: bool = False
     be_triggered_at: datetime | None = None
     last_modify_command_id: str | None = None
+    tick_value: Decimal | None = None
+    tick_size: Decimal | None = None
     updated_at: datetime | None = None
 
 

@@ -11,6 +11,7 @@ from execution_service.domain.mandate import Mandate
 from execution_service.domain.models import (
     AccountInfo,
     BrokerPlacementResult,
+    JournalTradeInfo,
     MarketFeedContext,
     StrategyIntent,
 )
@@ -114,6 +115,12 @@ class BrokerGateway(Protocol):
 
 class BacktesterGateway(Protocol):
     async def get_run(self, user_id: str, run_id: str) -> dict[str, Any] | None: ...
+
+
+class JournalGateway(Protocol):
+    async def get_trade_by_position(
+        self, user_id: str, account_ref: str, position_id: str
+    ) -> JournalTradeInfo | None: ...
 
 
 class LeaseRepository(Protocol):

@@ -130,6 +130,19 @@ class MongoTradeRepository:
         doc = await self._col.find_one({"_id": trade_id, "user_id": user_id})
         return None if doc is None else self._to_trade(doc)
 
+    async def get_by_position(
+        self, user_id: str, account_ref: str, position_id: str
+    ) -> Trade | None:
+        doc = await self._col.find_one(
+            {
+                "user_id": user_id,
+                "account_ref": account_ref,
+                "position_id": position_id,
+                "source": "mt5",
+            }
+        )
+        return None if doc is None else self._to_trade(doc)
+
     async def all_for(self, user_id: str, account_ref: str | None) -> list[Trade]:
         query: dict[str, Any] = {"user_id": user_id}
         if account_ref is not None:
