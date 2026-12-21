@@ -34,7 +34,7 @@ design (draft) → owner approves (approved) → plan.md → execute with TDD (i
 | 015 | Guided Autonomous Strategy Discovery Agent | draft | [design](015-guided-strategy-discovery-agent/design.md) | yes |
 | 016 | Universal Strategy-to-Broker-Demo Execution Pipeline, Risk Parity & Drift Monitor | done | [design](016-broker-demo-execution-and-parity/design.md) · [plan](016-broker-demo-execution-and-parity/plan.md) | yes |
 | 017 | Autonomous Strategy Self-Exploration & Continuous Improvement Loop | draft | [design](017-continuous-strategy-evolution/design.md) | yes |
-| 018 | Hardened Real-Money Live Execution, Cross-Account Promotion & Immutable Legal Risk Disclaimer | in-progress | [design](018-live-real-money-execution-and-disclaimer/design.md) · [plan](018-live-real-money-execution-and-disclaimer/plan.md) | yes |
+| 018 | Hardened Real-Money Live Execution, Cross-Account Promotion & Immutable Legal Risk Disclaimer | done | [design](018-live-real-money-execution-and-disclaimer/design.md) · [plan](018-live-real-money-execution-and-disclaimer/plan.md) | yes |
 
 ## Backlog
 

@@ -1,6 +1,6 @@
 # 018 — Hardened Real-Money Live Execution, Cross-Account Promotion & Immutable Legal Risk Disclaimer (design) *(Spec 016 Phase 2)*
 
-- **Status:** approved
+- **Status:** done
 - **Date:** 2026-12-21
 - **Repos:** backend (this doc) · frontend counterpart: `trading-bot-frontend/specs/018-live-real-money-execution-ui/design.md`
 - **Services touched:** `execution` (`8008`), `journal` (`8002`), `mt5-bridge` (`8005` + `ea/TradingJournalBridge.mq5` v2.1), `strategies` (`8006`), `audit` (`8010`)
