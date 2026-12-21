@@ -51,6 +51,7 @@ class ParityDriftReport:
     baseline: BaselineMetrics | None
     actual: ActualDemoMetrics
     reasons: tuple[str, ...] = ()
+    unpriced_closures_count: int = 0
 
 
 def _q2(val: Decimal) -> Decimal:
@@ -70,6 +71,7 @@ def compute_parity_drift(
     orders_queued: int,
     orders_filled: int,
     min_sample_trades: int = 5,
+    unpriced_closures_count: int = 0,
 ) -> ParityDriftReport:
     """Compare realized broker-demo metrics against baseline backtest metrics."""
     count = len(trades)
@@ -131,6 +133,7 @@ def compute_parity_drift(
             baseline=None,
             actual=actual,
             reasons=("No baseline backtest linked",),
+            unpriced_closures_count=unpriced_closures_count,
         )
 
     if not sufficient:
@@ -144,6 +147,7 @@ def compute_parity_drift(
             reasons=(
                 f"Need at least {min_sample_trades} closed trades for parity drift evaluation",
             ),
+            unpriced_closures_count=unpriced_closures_count,
         )
 
     reasons: list[str] = []
@@ -201,4 +205,5 @@ def compute_parity_drift(
         baseline=baseline,
         actual=actual,
         reasons=tuple(reasons),
+        unpriced_closures_count=unpriced_closures_count,
     )
