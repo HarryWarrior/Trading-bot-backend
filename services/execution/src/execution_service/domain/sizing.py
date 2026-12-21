@@ -164,11 +164,18 @@ def compute_order_volume(
     fallback_lots: Decimal = Decimal("0.10"),
     max_position_lots: Decimal | None = None,
     allow_min_lot_floor_override: bool = False,
+    require_tick_value: bool = False,
 ) -> VolumeResult:
     """Compute step-aligned lot size from RiskConfig and live MT5 tick_value/tick_size."""
     tick_size = (
         quote.tick_size if quote.tick_size is not None and quote.tick_size > 0 else quote.point
     )
+    if require_tick_value and (quote.tick_value is None or quote.tick_value <= 0):
+        return VolumeResult(
+            volume_lots=None,
+            status="SKIPPED_INVALID",
+            reason="Broker quote tick_value is required and must be positive in LIVE mode",
+        )
     tick_value = (
         quote.tick_value
         if quote.tick_value is not None and quote.tick_value > 0

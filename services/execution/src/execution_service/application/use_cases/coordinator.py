@@ -25,7 +25,10 @@ from execution_service.application.use_cases.demo_pipeline import (
     parse_execution_guards,
     parse_risk_config,
 )
-from execution_service.application.use_cases.demo_step import step_broker_demo
+from execution_service.application.use_cases.demo_step import (
+    pause_live_siblings_and_disarm,
+    step_managed_broker,
+)
 from execution_service.domain.circuit_breaker import (
     assess_data_quality,
 )
@@ -43,6 +46,7 @@ from execution_service.domain.errors import (
     DeploymentNotFound,
     DomainError,
     KillSwitchActive,
+    ManualResumeRequired,
     PromotionGateBlocked,
     StaleMarketData,
 )
@@ -252,7 +256,12 @@ class PauseDeployment:
         if dep is None:
             raise DeploymentNotFound(f"Deployment {deployment_id} not found")
         now = self._clock.now()
-        updated = dep.pause(now)
+        updated = replace(
+            dep.pause(now),
+            requires_manual_resume=(
+                True if dep.mode == DeploymentMode.LIVE else dep.requires_manual_resume
+            ),
+        )
         await self._store.save_deployment(updated)
         if dep.mode == DeploymentMode.LIVE and self._live_broker is not None:
             await self._live_broker.arm_account(user_id, dep.account_ref, False)
@@ -421,6 +430,7 @@ class StepDeployment:
         *,
         max_stale_seconds: int = 300,
         audit: AuditRecorder | None = None,
+        journal_enabled: bool = False,
     ) -> None:
         self._store = store
         self._strategies = strategies
@@ -430,6 +440,7 @@ class StepDeployment:
         self._ids = ids
         self._max_stale_seconds = max_stale_seconds
         self._audit = audit or NoOpAuditRecorder()
+        self._journal_enabled = journal_enabled
 
     async def execute(self, user_id: str, deployment_id: str) -> StepResult:
         dep = await self._store.get_deployment(user_id, deployment_id)
@@ -449,8 +460,13 @@ class StepDeployment:
         if dep.circuit_breaker.is_open(now):
             raise BrokerUnavailable("Circuit breaker open after repeated broker errors")
 
-        if dep.mode == DeploymentMode.BROKER_DEMO:
-            updated, executed, clamps = await step_broker_demo(
+        if dep.mode == DeploymentMode.LIVE and dep.requires_manual_resume:
+            raise ManualResumeRequired(
+                "LIVE deployment requires explicit manual resume via POST /resume-live"
+            )
+
+        if dep.mode in (DeploymentMode.BROKER_DEMO, DeploymentMode.LIVE):
+            updated, executed, clamps = await step_managed_broker(
                 dep=dep,
                 user_id=user_id,
                 now=now,
@@ -460,6 +476,7 @@ class StepDeployment:
                 broker=self._broker,
                 ids=self._ids,
                 audit=self._audit,
+                journal_enabled=self._journal_enabled,
             )
             return StepResult(
                 deployment=updated, executed_orders=executed, clamps=clamps, mismatches=[]
@@ -729,12 +746,14 @@ class ReconcileDeployment:
         ids: IdGenerator,
         *,
         journal: JournalGateway | None = None,
+        audit: AuditRecorder | None = None,
     ) -> None:
         self._store = store
         self._broker = broker
         self._clock = clock
         self._ids = ids
         self._journal = journal
+        self._audit = audit or NoOpAuditRecorder()
 
     @staticmethod
     def _compute_r_multiple(snapshot: PendingSettlement, net_pnl_usd: Decimal) -> Decimal | None:
@@ -1099,7 +1118,20 @@ class ReconcileDeployment:
                 ),
             )
             await self._store.save_deployment(halted)
-            await self._broker.arm_account(user_id, dep.account_ref, False)
+            if dep.mode == DeploymentMode.LIVE:
+                await pause_live_siblings_and_disarm(
+                    store=self._store,
+                    broker=self._broker,
+                    ids=self._ids,
+                    audit=self._audit,
+                    user_id=user_id,
+                    account_ref=dep.account_ref,
+                    trigger_deployment_id=dep.id,
+                    reason="BookMismatch detected during reconciliation",
+                    now=now,
+                )
+            else:
+                await self._broker.arm_account(user_id, dep.account_ref, False)
             await self._store.append_event(
                 record_id=self._ids.new_id(),
                 user_id=user_id,
@@ -1177,7 +1209,12 @@ class TriggerKillSwitch:
         halted_count = 0
         for dep in deployments:
             if dep.status != DeploymentStatus.HALTED:
-                halted = dep.halt(halted_ks.reason, now)
+                halted = replace(
+                    dep.halt(halted_ks.reason, now),
+                    requires_manual_resume=(
+                        True if dep.mode == DeploymentMode.LIVE else dep.requires_manual_resume
+                    ),
+                )
                 await self._store.save_deployment(halted)
                 halted_count += 1
             if dep.mode == DeploymentMode.LIVE:
@@ -1191,6 +1228,7 @@ class TriggerKillSwitch:
                             position_ticket=pos.position_ticket,
                             symbol=pos.symbol,
                             volume_lots=pos.volume_lots,
+                            magic=dep.magic_number,
                         )
                     except DomainError:
                         pass
