@@ -20,6 +20,8 @@ from execution_service.adapters.inbound.http.schemas import (
     FlattenOut,
     KillSwitchIn,
     KillSwitchOut,
+    LiveDisclaimerOut,
+    LivePreflightOut,
     ParityDriftOut,
     PreflightOut,
     PromoteLiveIn,
@@ -263,6 +265,32 @@ async def pause_deployment(
     )
 
 
+@router.get("/live-disclaimer")
+async def get_live_disclaimer(
+    _user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[LiveDisclaimerOut]:
+    disclaimer = container.get_live_disclaimer.execute()
+    return ok(LiveDisclaimerOut.from_domain(disclaimer), container.settings.version)
+
+
+@router.get("/deployments/{deployment_id}/live-preflight")
+async def get_live_preflight(
+    deployment_id: str,
+    target_account_ref: str | None = None,
+    target_broker_symbol: str | None = None,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[LivePreflightOut]:
+    report = await container.get_live_preflight.execute(
+        user.id,
+        deployment_id,
+        target_account_ref=target_account_ref,
+        target_broker_symbol=target_broker_symbol,
+    )
+    return ok(LivePreflightOut.from_domain(report), container.settings.version)
+
+
 @router.post("/deployments/{deployment_id}/promote-live")
 async def promote_live(
     deployment_id: str,
@@ -280,11 +308,32 @@ async def promote_live(
         allowed_symbols=body.allowed_symbols,
         expires_at=body.expires_at,
         consent_phrase=body.consent_phrase,
+        target_account_ref=body.target_account_ref,
+        target_broker_symbol=body.target_broker_symbol,
+        max_consecutive_losses=body.max_consecutive_losses,
+        allow_min_lot_floor_override=body.allow_min_lot_floor_override,
+        disclaimer_input=(
+            None if body.disclaimer_acceptance is None else body.disclaimer_acceptance.to_domain()
+        ),
     )
     return ok(
         DeploymentEnvelope(deployment=DeploymentOut.from_domain(dep)),
         container.settings.version,
         "Deployment promoted to live with immutable Mandate",
+    )
+
+
+@router.post("/deployments/{deployment_id}/resume-live")
+async def resume_live(
+    deployment_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[DeploymentEnvelope]:
+    dep = await container.resume_live.execute(user.id, deployment_id)
+    return ok(
+        DeploymentEnvelope(deployment=DeploymentOut.from_domain(dep)),
+        container.settings.version,
+        "LIVE deployment resumed manually",
     )
 
 

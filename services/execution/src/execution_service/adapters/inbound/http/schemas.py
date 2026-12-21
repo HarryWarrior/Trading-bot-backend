@@ -10,13 +10,18 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 from execution_service.application.use_cases.coordinator import StepResult
 from execution_service.domain.capabilities import BrokerCapabilities
-from execution_service.domain.deployment import DemoMandate, Deployment
+from execution_service.domain.deployment import DemoMandate, Deployment, PendingSettlement
+from execution_service.domain.disclaimer import (
+    DisclaimerAcceptanceInput,
+    DisclaimerClause,
+    LiveRiskDisclaimer,
+)
 from execution_service.domain.kill_switch import KillSwitchState
 from execution_service.domain.ledger import SessionRecord
 from execution_service.domain.models import PendingCommandRef
 from execution_service.domain.parity import ActualDemoMetrics, BaselineMetrics, ParityDriftReport
 from execution_service.domain.position_manager import PositionManagementState
-from execution_service.domain.preflight import PreflightCheck, PreflightReport
+from execution_service.domain.preflight import LivePreflightReport, PreflightCheck, PreflightReport
 from execution_service.domain.reconcile import BookMismatch, ExpectedPositionView
 from execution_service.domain.risk_guard import ClampEvent
 from execution_service.domain.sizing import ExecutionGuards, RiskConfig
@@ -206,6 +211,53 @@ class StartBrokerDemoIn(BaseModel):
     allow_min_lot_floor_override: bool = False
 
 
+class DisclaimerClauseOut(BaseModel):
+    key: str
+    label_en: str
+    label_es: str
+
+    @classmethod
+    def from_domain(cls, c: DisclaimerClause) -> DisclaimerClauseOut:
+        return cls(key=c.key, label_en=c.label_en, label_es=c.label_es)
+
+
+class LiveDisclaimerOut(BaseModel):
+    version: str
+    sha256: str
+    title_en: str
+    title_es: str
+    body_en: str
+    body_es: str
+    required_clauses: list[DisclaimerClauseOut]
+
+    @classmethod
+    def from_domain(cls, d: LiveRiskDisclaimer) -> LiveDisclaimerOut:
+        return cls(
+            version=d.version,
+            sha256=d.sha256,
+            title_en=d.title_en,
+            title_es=d.title_es,
+            body_en=d.body_en,
+            body_es=d.body_es,
+            required_clauses=[DisclaimerClauseOut.from_domain(c) for c in d.required_clauses],
+        )
+
+
+class DisclaimerAcceptanceIn(BaseModel):
+    disclaimer_version: str = Field(min_length=1, max_length=64)
+    disclaimer_sha256: str = Field(min_length=1, max_length=128)
+    accepted_clauses: list[str] = Field(default_factory=list, max_length=20)
+    acknowledged_account_ref: str = Field(min_length=1, max_length=128)
+
+    def to_domain(self) -> DisclaimerAcceptanceInput:
+        return DisclaimerAcceptanceInput(
+            disclaimer_version=self.disclaimer_version,
+            disclaimer_sha256=self.disclaimer_sha256,
+            accepted_clauses=tuple(self.accepted_clauses),
+            acknowledged_account_ref=self.acknowledged_account_ref,
+        )
+
+
 class PromoteLiveIn(BaseModel):
     expected_trade_mode: Literal["demo", "contest", "real"] = "demo"
     max_daily_loss_usd: Decimal = Field(gt=0)
@@ -214,6 +266,35 @@ class PromoteLiveIn(BaseModel):
     allowed_symbols: list[str] = Field(min_length=1, max_length=50)
     expires_at: AwareDatetime
     consent_phrase: str = Field(min_length=4, max_length=128)
+    target_account_ref: str | None = Field(default=None, min_length=1, max_length=128)
+    target_broker_symbol: str | None = Field(default=None, min_length=1, max_length=32)
+    max_consecutive_losses: int = Field(default=5, ge=1, le=50)
+    allow_min_lot_floor_override: bool = False
+    disclaimer_acceptance: DisclaimerAcceptanceIn | None = None
+
+
+class PendingSettlementOut(BaseModel):
+    position_ticket: int
+    initial_sl: float | None = None
+    initial_risk_dist: float | None = None
+    entry_price: float
+    volume_lots: float
+    side: str
+    symbol: str
+    closed_detected_at: datetime | None = None
+
+    @classmethod
+    def from_domain(cls, s: PendingSettlement) -> PendingSettlementOut:
+        return cls(
+            position_ticket=s.position_ticket,
+            initial_sl=_f_opt(s.initial_sl),
+            initial_risk_dist=_f_opt(s.initial_risk_dist),
+            entry_price=float(s.entry_price),
+            volume_lots=float(s.volume_lots),
+            side=s.side,
+            symbol=s.symbol,
+            closed_detected_at=s.closed_detected_at,
+        )
 
 
 class KillSwitchIn(BaseModel):
@@ -302,6 +383,12 @@ class DeploymentOut(BaseModel):
     last_managed_at: datetime | None = None
     runner_error: str | None = None
     last_error: str | None
+    source_demo_account_ref: str | None = None
+    requires_manual_resume: bool = False
+    live_disclaimer_version: str | None = None
+    live_disclaimer_accepted_at: datetime | None = None
+    live_max_consecutive_losses: int | None = None
+    pending_settlements: list[PendingSettlementOut] = Field(default_factory=list)
     created_at: datetime | None
     updated_at: datetime | None
 
@@ -353,6 +440,14 @@ class DeploymentOut(BaseModel):
             last_managed_at=d.last_managed_at,
             runner_error=d.runner_error,
             last_error=d.last_error,
+            source_demo_account_ref=d.source_demo_account_ref,
+            requires_manual_resume=d.requires_manual_resume,
+            live_disclaimer_version=d.live_disclaimer_version,
+            live_disclaimer_accepted_at=d.live_disclaimer_accepted_at,
+            live_max_consecutive_losses=d.live_max_consecutive_losses,
+            pending_settlements=[
+                PendingSettlementOut.from_domain(s) for s in d.pending_settlements
+            ],
             created_at=d.created_at,
             updated_at=d.updated_at,
         )
@@ -390,6 +485,48 @@ class PreflightOut(BaseModel):
             available_bars=r.available_bars,
             blocking_reasons=list(r.blocking_reasons),
             checks={k: PreflightCheckOut.from_domain(v) for k, v in r.checks.items()},
+        )
+
+
+class LivePreflightCheckOut(BaseModel):
+    key: str
+    label: str
+    passed: bool
+    reason: str
+    detail: str | None = None
+
+    @classmethod
+    def from_domain(cls, c: PreflightCheck) -> LivePreflightCheckOut:
+        return cls(
+            key=c.key,
+            label=c.label,
+            passed=c.passed,
+            reason=c.reason,
+            detail=c.detail,
+        )
+
+
+class LivePreflightOut(BaseModel):
+    deployment_id: str
+    target_account_ref: str
+    target_broker_symbol: str
+    ready: bool
+    required_warmup_bars: int
+    available_bars: int
+    blocking_reasons: list[str]
+    checks: list[LivePreflightCheckOut]
+
+    @classmethod
+    def from_domain(cls, r: LivePreflightReport) -> LivePreflightOut:
+        return cls(
+            deployment_id=r.deployment_id,
+            target_account_ref=r.target_account_ref,
+            target_broker_symbol=r.target_broker_symbol,
+            ready=r.ready,
+            required_warmup_bars=r.required_warmup_bars,
+            available_bars=r.available_bars,
+            blocking_reasons=list(r.blocking_reasons),
+            checks=[LivePreflightCheckOut.from_domain(c) for c in r.checks],
         )
 
 
@@ -473,6 +610,7 @@ class ParityDriftOut(BaseModel):
     baseline: BaselineMetricsOut | None
     actual: ActualDemoMetricsOut
     reasons: list[str]
+    unpriced_closures_count: int = 0
 
     @classmethod
     def from_domain(cls, p: ParityDriftReport) -> ParityDriftOut:
@@ -484,6 +622,7 @@ class ParityDriftOut(BaseModel):
             baseline=None if p.baseline is None else BaselineMetricsOut.from_domain(p.baseline),
             actual=ActualDemoMetricsOut.from_domain(p.actual),
             reasons=list(p.reasons),
+            unpriced_closures_count=p.unpriced_closures_count,
         )
 
 

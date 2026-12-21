@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from execution_service.domain.deployment import Deployment
+from execution_service.domain.disclaimer import DisclaimerAcceptance
 from execution_service.domain.kill_switch import KillSwitchState
 from execution_service.domain.ledger import SessionRecord
 from execution_service.domain.mandate import Mandate
@@ -49,6 +50,12 @@ class ExecutionStore(Protocol):
     async def get_kill_switch(self, user_id: str) -> KillSwitchState | None: ...
 
     async def save_kill_switch(self, state: KillSwitchState) -> None: ...
+
+    async def save_disclaimer_acceptance(self, acceptance: DisclaimerAcceptance) -> None: ...
+
+    async def list_disclaimer_acceptances(
+        self, user_id: str, deployment_id: str
+    ) -> list[DisclaimerAcceptance]: ...
 
 
 class StrategyGateway(Protocol):

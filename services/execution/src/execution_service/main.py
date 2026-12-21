@@ -15,6 +15,7 @@ from execution_service.application.ports.execution_ports import (
     Clock,
     ExecutionStore,
     IdGenerator,
+    JournalGateway,
     MarketDataFeed,
     StrategyGateway,
 )
@@ -33,6 +34,7 @@ def create_app(
     store: ExecutionStore | None = None,
     strategies: StrategyGateway | None = None,
     backtester: BacktesterGateway | None = None,
+    journal: JournalGateway | None = None,
     feed: MarketDataFeed | None = None,
     paper_broker: BrokerGateway | None = None,
     live_broker: BrokerGateway | None = None,
@@ -48,6 +50,7 @@ def create_app(
         store=store,
         strategies=strategies,
         backtester=backtester,
+        journal=journal,
         feed=feed,
         paper_broker=paper_broker,
         live_broker=live_broker,

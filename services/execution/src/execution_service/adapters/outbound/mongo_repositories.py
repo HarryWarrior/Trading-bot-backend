@@ -16,7 +16,9 @@ from execution_service.domain.deployment import (
     Deployment,
     DeploymentMode,
     DeploymentStatus,
+    PendingSettlement,
 )
+from execution_service.domain.disclaimer import DisclaimerAcceptance
 from execution_service.domain.kill_switch import KillSwitchState
 from execution_service.domain.ledger import GENESIS_HASH, SessionRecord, build_session_record
 from execution_service.domain.mandate import Mandate
@@ -41,6 +43,7 @@ class MongoExecutionStore:
         self._mandates = db["mandates"]
         self._events = db["deployment_events"]
         self._kill_switches = db["kill_switches"]
+        self._disclaimer_acceptances = db["disclaimer_acceptances"]
 
     async def create_indexes(self) -> None:
         await ensure_indexes(
@@ -72,6 +75,19 @@ class MongoExecutionStore:
                     [("user_id", ASCENDING), ("deployment_id", ASCENDING), ("seq", ASCENDING)],
                     unique=True,
                     name="user_dep_seq_unique",
+                ),
+            ],
+        )
+        await ensure_indexes(
+            self._disclaimer_acceptances,
+            [
+                IndexModel(
+                    [
+                        ("user_id", ASCENDING),
+                        ("deployment_id", ASCENDING),
+                        ("accepted_at", DESCENDING),
+                    ],
+                    name="user_dep_accepted_idx",
                 ),
             ],
         )
@@ -236,6 +252,43 @@ class MongoExecutionStore:
             upsert=True,
         )
 
+    async def save_disclaimer_acceptance(self, acceptance: DisclaimerAcceptance) -> None:
+        # Insert-only immutable legal evidence record.
+        await self._disclaimer_acceptances.insert_one(
+            {
+                "_id": acceptance.id,
+                "user_id": acceptance.user_id,
+                "deployment_id": acceptance.deployment_id,
+                "disclaimer_version": acceptance.disclaimer_version,
+                "disclaimer_sha256": acceptance.disclaimer_sha256,
+                "accepted_clauses": list(acceptance.accepted_clauses),
+                "acknowledged_account_ref": acceptance.acknowledged_account_ref,
+                "consent_phrase": acceptance.consent_phrase,
+                "accepted_at": acceptance.accepted_at,
+            }
+        )
+
+    async def list_disclaimer_acceptances(
+        self, user_id: str, deployment_id: str
+    ) -> list[DisclaimerAcceptance]:
+        cursor = self._disclaimer_acceptances.find(
+            {"user_id": user_id, "deployment_id": deployment_id}
+        ).sort("accepted_at", DESCENDING)
+        return [
+            DisclaimerAcceptance(
+                id=doc["_id"],
+                user_id=doc["user_id"],
+                deployment_id=doc["deployment_id"],
+                disclaimer_version=doc["disclaimer_version"],
+                disclaimer_sha256=doc["disclaimer_sha256"],
+                accepted_clauses=tuple(doc["accepted_clauses"]),
+                acknowledged_account_ref=doc["acknowledged_account_ref"],
+                consent_phrase=doc["consent_phrase"],
+                accepted_at=doc["accepted_at"],
+            )
+            async for doc in cursor
+        ]
+
     @staticmethod
     def _dep_to_doc(dep: Deployment) -> dict[str, Any]:
         return {
@@ -325,6 +378,8 @@ class MongoExecutionStore:
                     "be_triggered": ps.be_triggered,
                     "be_triggered_at": ps.be_triggered_at,
                     "last_modify_command_id": ps.last_modify_command_id,
+                    "tick_value": _d128(ps.tick_value),
+                    "tick_size": _d128(ps.tick_size),
                     "updated_at": ps.updated_at,
                 }
                 for ps in dep.position_states
@@ -367,6 +422,27 @@ class MongoExecutionStore:
                 "threshold": dep.circuit_breaker.threshold,
                 "opened_until": dep.circuit_breaker.opened_until,
             },
+            "source_demo_account_ref": dep.source_demo_account_ref,
+            "requires_manual_resume": dep.requires_manual_resume,
+            "live_disclaimer_version": dep.live_disclaimer_version,
+            "live_disclaimer_accepted_at": dep.live_disclaimer_accepted_at,
+            "live_max_consecutive_losses": dep.live_max_consecutive_losses,
+            "pending_settlements": [
+                {
+                    "position_ticket": s.position_ticket,
+                    "initial_sl": _d128(s.initial_sl),
+                    "initial_risk_dist": _d128(s.initial_risk_dist),
+                    "entry_price": Decimal128(s.entry_price),
+                    "volume_lots": Decimal128(s.volume_lots),
+                    "tick_value": _d128(s.tick_value),
+                    "tick_size": _d128(s.tick_size),
+                    "side": s.side,
+                    "symbol": s.symbol,
+                    "closed_detected_at": s.closed_detected_at,
+                }
+                for s in dep.pending_settlements
+            ],
+            "settled_position_tickets": list(dep.settled_position_tickets),
             "created_at": dep.created_at,
             "updated_at": dep.updated_at,
         }
@@ -466,6 +542,8 @@ class MongoExecutionStore:
                     be_triggered=bool(ps.get("be_triggered", False)),
                     be_triggered_at=ps.get("be_triggered_at"),
                     last_modify_command_id=ps.get("last_modify_command_id"),
+                    tick_value=_dec(ps.get("tick_value")),
+                    tick_size=_dec(ps.get("tick_size")),
                     updated_at=ps.get("updated_at"),
                 )
                 for ps in doc.get("position_states", [])
@@ -508,6 +586,27 @@ class MongoExecutionStore:
                 threshold=cb.get("threshold", 3),
                 opened_until=cb.get("opened_until"),
             ),
+            source_demo_account_ref=doc.get("source_demo_account_ref"),
+            requires_manual_resume=bool(doc.get("requires_manual_resume", False)),
+            live_disclaimer_version=doc.get("live_disclaimer_version"),
+            live_disclaimer_accepted_at=doc.get("live_disclaimer_accepted_at"),
+            live_max_consecutive_losses=doc.get("live_max_consecutive_losses"),
+            pending_settlements=tuple(
+                PendingSettlement(
+                    position_ticket=int(s["position_ticket"]),
+                    initial_sl=_dec(s.get("initial_sl")),
+                    initial_risk_dist=_dec(s.get("initial_risk_dist")),
+                    entry_price=s["entry_price"].to_decimal(),
+                    volume_lots=s["volume_lots"].to_decimal(),
+                    tick_value=_dec(s.get("tick_value")),
+                    tick_size=_dec(s.get("tick_size")),
+                    side=s.get("side", "BUY"),
+                    symbol=s.get("symbol", ""),
+                    closed_detected_at=s.get("closed_detected_at"),
+                )
+                for s in doc.get("pending_settlements", [])
+            ),
+            settled_position_tickets=tuple(doc.get("settled_position_tickets", ())),
             created_at=doc.get("created_at"),
             updated_at=doc.get("updated_at"),
         )

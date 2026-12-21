@@ -9,6 +9,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from execution_service.adapters.outbound.http_gateways import (
     BacktesterHttpGateway,
     BridgeMarketDataFeed,
+    JournalHttpGateway,
     Mt5BridgeBrokerGateway,
     StrategiesHttpGateway,
 )
@@ -24,6 +25,7 @@ from execution_service.application.ports.execution_ports import (
     Clock,
     ExecutionStore,
     IdGenerator,
+    JournalGateway,
     LeaseRepository,
     MarketDataFeed,
     StrategyGateway,
@@ -35,11 +37,14 @@ from execution_service.application.use_cases.coordinator import (
     GetDeployment,
     GetDeploymentParity,
     GetDeploymentPreflight,
+    GetLiveDisclaimer,
+    GetLivePreflight,
     ListDeploymentEvents,
     ListDeployments,
     PauseDeployment,
     PromoteToLive,
     ReconcileDeployment,
+    ResumeLiveDeployment,
     StartBrokerDemo,
     StartPaper,
     StepDeployment,
@@ -65,6 +70,8 @@ class Container:
     create_deployment: CreateDeployment
     create_from_backtest: CreateDeploymentFromBacktest
     get_preflight: GetDeploymentPreflight
+    get_live_disclaimer: GetLiveDisclaimer
+    get_live_preflight: GetLivePreflight
     sync_preflight_candles: SyncPreflightWarmupCandles
     start_broker_demo: StartBrokerDemo
     flatten_deployment: FlattenDeployment
@@ -72,6 +79,7 @@ class Container:
     start_paper: StartPaper
     pause_deployment: PauseDeployment
     promote_to_live: PromoteToLive
+    resume_live: ResumeLiveDeployment
     step_paper: StepDeployment
     step_live: StepDeployment
     reconcile_paper: ReconcileDeployment
@@ -112,6 +120,7 @@ def build_container(
     leases: LeaseRepository | None = None,
     strategies: StrategyGateway | None = None,
     backtester: BacktesterGateway | None = None,
+    journal: JournalGateway | None = None,
     feed: MarketDataFeed | None = None,
     paper_broker: BrokerGateway | None = None,
     live_broker: BrokerGateway | None = None,
@@ -137,6 +146,11 @@ def build_container(
     )
     backtester = backtester or BacktesterHttpGateway(
         settings.backtester_url,
+        settings.ingest_service_key.get_secret_value(),
+        timeout=settings.http_timeout_seconds,
+    )
+    journal = journal or JournalHttpGateway(
+        settings.journal_url,
         settings.ingest_service_key.get_secret_value(),
         timeout=settings.http_timeout_seconds,
     )
@@ -167,8 +181,11 @@ def build_container(
         ids,
         max_stale_seconds=settings.max_quote_stale_seconds,
         audit=recorder,
+        journal_enabled=True,
     )
-    reconcile_live = ReconcileDeployment(store, live_broker, clock, ids)
+    reconcile_live = ReconcileDeployment(
+        store, live_broker, clock, ids, journal=journal, audit=recorder
+    )
     runner_loop = ExecutionRunnerLoop(
         store=store,
         leases=leases,
@@ -193,6 +210,10 @@ def build_container(
             store, backtester, strategies, clock, ids
         ),
         get_preflight=GetDeploymentPreflight(store, live_broker, feed, strategies, clock),
+        get_live_disclaimer=GetLiveDisclaimer(),
+        get_live_preflight=GetLivePreflight(
+            store, live_broker, feed, strategies, backtester, clock
+        ),
         sync_preflight_candles=SyncPreflightWarmupCandles(store, live_broker, clock, ids),
         start_broker_demo=StartBrokerDemo(
             store, live_broker, feed, strategies, clock, ids, audit=recorder
@@ -202,8 +223,16 @@ def build_container(
         start_paper=StartPaper(store, clock, ids, strategies=strategies),
         pause_deployment=PauseDeployment(store, live_broker, clock, ids),
         promote_to_live=PromoteToLive(
-            store, live_broker, clock, ids, audit=recorder, strategies=strategies
+            store,
+            live_broker,
+            clock,
+            ids,
+            audit=recorder,
+            strategies=strategies,
+            backtester=backtester,
+            feed=feed,
         ),
+        resume_live=ResumeLiveDeployment(store, live_broker, clock, ids, audit=recorder),
         step_paper=StepDeployment(
             store,
             strategies,

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from execution_service.application.ports.execution_ports import (
+    BacktesterGateway,
     BrokerGateway,
     Clock,
     ExecutionStore,
@@ -29,6 +30,11 @@ from execution_service.application.use_cases.demo_step import (
     pause_live_siblings_and_disarm,
     step_managed_broker,
 )
+from execution_service.application.use_cases.live_promotion import (
+    GetLiveDisclaimer,
+    GetLivePreflight,
+    ResumeLiveDeployment,
+)
 from execution_service.domain.circuit_breaker import (
     assess_data_quality,
 )
@@ -38,6 +44,10 @@ from execution_service.domain.deployment import (
     DeploymentStatus,
     PendingSettlement,
 )
+from execution_service.domain.disclaimer import (
+    DisclaimerAcceptanceInput,
+    validate_disclaimer_acceptance,
+)
 from execution_service.domain.errors import (
     AccountModeMismatch,
     BrokerAmbiguousTimeout,
@@ -46,6 +56,7 @@ from execution_service.domain.errors import (
     DeploymentNotFound,
     DomainError,
     KillSwitchActive,
+    LivePreflightFailed,
     ManualResumeRequired,
     PromotionGateBlocked,
     StaleMarketData,
@@ -80,11 +91,14 @@ __all__ = [
     "GetDeployment",
     "GetDeploymentParity",
     "GetDeploymentPreflight",
+    "GetLiveDisclaimer",
+    "GetLivePreflight",
     "ListDeploymentEvents",
     "ListDeployments",
     "PauseDeployment",
     "PromoteToLive",
     "ReconcileDeployment",
+    "ResumeLiveDeployment",
     "StartBrokerDemo",
     "StartPaper",
     "StepDeployment",
@@ -286,6 +300,8 @@ class PromoteToLive:
         *,
         audit: AuditRecorder | None = None,
         strategies: StrategyGateway | None = None,
+        backtester: BacktesterGateway | None = None,
+        feed: MarketDataFeed | None = None,
     ) -> None:
         self._store = store
         self._broker = broker
@@ -293,6 +309,8 @@ class PromoteToLive:
         self._ids = ids
         self._audit = audit or NoOpAuditRecorder()
         self._strategies = strategies
+        self._backtester = backtester
+        self._feed = feed
 
     async def execute(
         self,
@@ -306,31 +324,96 @@ class PromoteToLive:
         allowed_symbols: list[str],
         expires_at: datetime,
         consent_phrase: str,
+        target_account_ref: str | None = None,
+        target_broker_symbol: str | None = None,
+        max_consecutive_losses: int = 5,
+        allow_min_lot_floor_override: bool = False,
+        disclaimer_input: DisclaimerAcceptanceInput | None = None,
     ) -> Deployment:
         dep = await self._store.get_deployment(user_id, deployment_id)
         if dep is None:
             raise DeploymentNotFound(f"Deployment {deployment_id} not found")
 
         now = self._clock.now()
+        is_real = expected_trade_mode == "real"
+        resolved_account = (target_account_ref or dep.account_ref).strip()
+        resolved_broker_symbol = (
+            (target_broker_symbol or dep.effective_broker_symbol).strip().upper()
+        )
+        acceptance = None
+
         try:
             ks = await self._store.get_kill_switch(user_id)
             if ks is not None and ks.active:
                 raise KillSwitchActive()
 
-            await _enforce_custom_dsl_readiness(dep, user_id, self._strategies)
-
-            # Check promotion gate first so paper shortfall fails before creating mandate.
-            dep.promote_live("probe", now)
-
-            account = await self._broker.get_account(user_id, dep.account_ref)
-            if account is None:
-                raise AccountModeMismatch(
-                    f"MT5 account {dep.account_ref} has no active heartbeat in mt5-bridge"
+            if is_real:
+                # 1. Validate immutable legal risk disclaimer & LIVE {target_account_ref} phrase first.
+                acceptance = validate_disclaimer_acceptance(
+                    acceptance_id=self._ids.new_id(),
+                    user_id=user_id,
+                    deployment_id=dep.id,
+                    target_account_ref=resolved_account,
+                    consent_phrase=consent_phrase,
+                    disclaimer_input=disclaimer_input,
+                    now=now,
                 )
-            if account.trade_mode != expected_trade_mode:
-                raise AccountModeMismatch(
-                    f"Account {dep.account_ref} is trade_mode={account.trade_mode!r}, expected {expected_trade_mode!r}"
+
+                # 2. Enforce distinct source demo vs target real account.
+                source_demo = dep.source_demo_account_ref or dep.account_ref
+                if source_demo == resolved_account:
+                    raise LivePreflightFailed(
+                        "Real-money target_account_ref must differ from source_demo_account_ref"
+                    )
+
+                # 3. Verify magic_number uniqueness across LIVE deployments on target account.
+                user_deps = await self._store.list_deployments(user_id)
+                for other in user_deps:
+                    if (
+                        other.id != dep.id
+                        and other.mode == DeploymentMode.LIVE
+                        and other.account_ref == resolved_account
+                        and other.magic_number == dep.magic_number
+                    ):
+                        raise DeploymentConflict(
+                            f"Magic number {dep.magic_number} is already in use on {resolved_account}"
+                        )
+
+                # 4. Run full 8-check live preflight gate server-side.
+                if self._strategies is None or self._feed is None:
+                    raise LivePreflightFailed(
+                        "Strategies and market data gateways are required for live preflight"
+                    )
+                pf = await GetLivePreflight(
+                    self._store,
+                    self._broker,
+                    self._feed,
+                    self._strategies,
+                    self._backtester,
+                    self._clock,
+                ).execute(
+                    user_id,
+                    dep.id,
+                    target_account_ref=resolved_account,
+                    target_broker_symbol=resolved_broker_symbol,
+                    allow_min_lot_floor_override=allow_min_lot_floor_override,
                 )
+                if not pf.ready:
+                    raise LivePreflightFailed("; ".join(pf.blocking_reasons))
+            else:
+                await _enforce_custom_dsl_readiness(dep, user_id, self._strategies)
+                # Check promotion gate first so paper shortfall fails before creating mandate.
+                dep.promote_live("probe", now)
+
+                account = await self._broker.get_account(user_id, resolved_account)
+                if account is None:
+                    raise AccountModeMismatch(
+                        f"MT5 account {resolved_account} has no active heartbeat in mt5-bridge"
+                    )
+                if account.trade_mode != expected_trade_mode:
+                    raise AccountModeMismatch(
+                        f"Account {resolved_account} is trade_mode={account.trade_mode!r}, expected {expected_trade_mode!r}"
+                    )
         except DomainError as exc:
             await self._audit.record(
                 AuditEventDraft(
@@ -345,6 +428,7 @@ class PromoteToLive:
                         "strategy_id": dep.strategy_id,
                         "deployment_id": dep.id,
                         "paper_trades_count": dep.paper_trades_count,
+                        "target_account_ref": resolved_account,
                         "reason_code": exc.code,
                     },
                 )
@@ -355,7 +439,7 @@ class PromoteToLive:
             id=self._ids.new_id(),
             user_id=user_id,
             deployment_id=dep.id,
-            account_ref=dep.account_ref,
+            account_ref=resolved_account,
             expected_trade_mode=expected_trade_mode,
             max_daily_loss_usd=max_daily_loss_usd,
             max_position_lots=max_position_lots,
@@ -365,7 +449,46 @@ class PromoteToLive:
             consent_token_sha256=build_consent_token_sha256(consent_phrase),
             issued_at=now,
         )
-        promoted = replace(dep.promote_live(mandate.id, now), open_positions=())
+        if is_real and acceptance is not None:
+            promoted = dep.promote_live(
+                mandate.id,
+                now,
+                target_account_ref=resolved_account,
+                target_broker_symbol=resolved_broker_symbol,
+                live_disclaimer_version=acceptance.disclaimer_version,
+                live_disclaimer_accepted_at=acceptance.accepted_at,
+                live_max_consecutive_losses=max_consecutive_losses,
+                is_real_target=True,
+            )
+            await self._store.save_disclaimer_acceptance(acceptance)
+            await self._audit.record(
+                AuditEventDraft(
+                    action="execution.live_disclaimer_accepted",
+                    service="execution",
+                    resource_type="disclaimer_acceptance",
+                    resource_id=acceptance.id,
+                    outcome="success",
+                    actor_role="trader",
+                    user_id=user_id,
+                    metadata={
+                        "deployment_id": dep.id,
+                        "disclaimer_version": acceptance.disclaimer_version,
+                        "disclaimer_sha256": acceptance.disclaimer_sha256,
+                        "acknowledged_account_ref": acceptance.acknowledged_account_ref,
+                        "accepted_clauses": list(acceptance.accepted_clauses),
+                    },
+                )
+            )
+        else:
+            promoted = replace(
+                dep.promote_live(
+                    mandate.id,
+                    now,
+                    target_account_ref=resolved_account,
+                    target_broker_symbol=resolved_broker_symbol,
+                ),
+                open_positions=(),
+            )
         await self._store.save_mandate(mandate)
         await self._audit.record(
             AuditEventDraft(
@@ -379,13 +502,14 @@ class PromoteToLive:
                 metadata={
                     "mandate_id": mandate.id,
                     "deployment_id": dep.id,
+                    "account_ref": resolved_account,
                     "max_daily_loss": str(mandate.max_daily_loss_usd),
                     "allowed_symbols": list(mandate.allowed_symbols),
                 },
             )
         )
         await self._store.save_deployment(promoted)
-        await self._broker.arm_account(user_id, dep.account_ref, True)
+        await self._broker.arm_account(user_id, resolved_account, True)
         await self._store.append_event(
             record_id=self._ids.new_id(),
             user_id=user_id,
@@ -394,7 +518,13 @@ class PromoteToLive:
             payload={
                 "mandate_id": mandate.id,
                 "expected_trade_mode": expected_trade_mode,
+                "source_demo_account_ref": promoted.source_demo_account_ref,
+                "account_ref": resolved_account,
+                "broker_symbol": resolved_broker_symbol,
                 "consent_sha256": mandate.consent_token_sha256,
+                "live_disclaimer_version": None
+                if acceptance is None
+                else acceptance.disclaimer_version,
             },
             created_at=now,
         )
@@ -411,6 +541,7 @@ class PromoteToLive:
                     "strategy_id": dep.strategy_id,
                     "deployment_id": dep.id,
                     "paper_trades_count": dep.paper_trades_count,
+                    "account_ref": resolved_account,
                     "mandate_id": mandate.id,
                 },
             )
