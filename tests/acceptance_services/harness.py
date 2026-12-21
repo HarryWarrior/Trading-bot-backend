@@ -57,6 +57,9 @@ from execution_service.adapters.outbound.http_gateways import (  # noqa: E402
     Mt5BridgeBrokerGateway,
 )
 from execution_service.adapters.outbound.http_gateways import (  # noqa: E402
+    JournalHttpGateway as ExecutionJournalGateway,
+)
+from execution_service.adapters.outbound.http_gateways import (  # noqa: E402
     StrategiesHttpGateway as ExecutionStrategiesGateway,
 )
 from execution_service.application.use_cases.quote_hub import QuoteHub  # noqa: E402
@@ -364,6 +367,9 @@ async def stack(databases) -> AsyncIterator[Stack]:
         ),
         backtester=ExecutionBacktesterGateway(
             "http://backtester.test", SERVICE_KEY, transport=backtester_transport
+        ),
+        journal=ExecutionJournalGateway(
+            "http://journal.test", SERVICE_KEY, transport=journal_transport
         ),
         feed=BridgeMarketDataFeed(
             "http://bridge.test", SERVICE_KEY, quote_hub=quote_hub, transport=bridge_transport
