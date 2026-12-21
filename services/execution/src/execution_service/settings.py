@@ -19,6 +19,7 @@ class ExecutionSettings(BaseServiceSettings):
     ingest_service_key: SecretStr
     strategies_url: str = "http://localhost:8006"
     backtester_url: str = "http://localhost:8007"
+    journal_url: str = "http://localhost:8002"
     mt5_bridge_url: str = "http://localhost:8005"
     http_timeout_seconds: float = Field(default=10.0, gt=0)
     max_quote_stale_seconds: int = Field(default=300, gt=0)

@@ -18,6 +18,7 @@ from execution_service.domain.models import (
     AccountInfo,
     BarData,
     BrokerPlacementResult,
+    JournalTradeInfo,
     MarketFeedContext,
     QuoteData,
     StrategyIntent,
@@ -297,6 +298,67 @@ class BacktesterHttpGateway:
         if resp.status_code != 200:
             raise BrokerUnavailable(f"backtester service HTTP {resp.status_code}")
         return resp.json()["data"]["run"]
+
+
+class JournalHttpGateway:
+    """Service-key outbound adapter to journal internal position-trade lookup."""
+
+    def __init__(
+        self,
+        base_url: str,
+        service_key: str,
+        timeout: float = 10.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._headers = {"X-Service-Key": service_key}
+        self._timeout = timeout
+        self._transport = transport
+
+    def _client(self) -> httpx.AsyncClient:
+        return create_async_client(
+            base_url=self._base_url,
+            headers=outbound_trace_headers(self._headers),
+            timeout=self._timeout,
+            transport=self._transport,
+        )
+
+    async def get_trade_by_position(
+        self, user_id: str, account_ref: str, position_id: str
+    ) -> JournalTradeInfo | None:
+        try:
+            async with self._client() as client:
+                resp = await client.get(
+                    "/api/v1/journal/internal/trades/by-position",
+                    params={
+                        "user_id": user_id,
+                        "account_ref": account_ref,
+                        "position_id": str(position_id),
+                    },
+                )
+        except httpx.HTTPError as exc:
+            raise BrokerUnavailable(f"journal service unavailable: {exc}") from exc
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise BrokerUnavailable(f"journal service HTTP {resp.status_code}")
+        raw = resp.json()["data"]["trade"]
+        sl_raw = raw.get("stop_loss")
+        return JournalTradeInfo(
+            position_id=str(raw["position_id"]),
+            symbol=str(raw["symbol"]),
+            side=str(raw["side"]),
+            volume_lots=Decimal(str(raw["volume"])),
+            open_time=_parse_iso(raw["open_time"]),
+            close_time=_parse_iso(raw["close_time"]),
+            open_price=Decimal(str(raw["open_price"])),
+            close_price=Decimal(str(raw["close_price"])),
+            net_pnl_usd=Decimal(str(raw["net"])),
+            commission=Decimal(str(raw.get("commission", 0))),
+            swap=Decimal(str(raw.get("swap", 0))),
+            stop_loss=None if sl_raw is None else Decimal(str(sl_raw)),
+            source=str(raw.get("source", "mt5")),
+        )
 
 
 class Mt5BridgeBrokerGateway:

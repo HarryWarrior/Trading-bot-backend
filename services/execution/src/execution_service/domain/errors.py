@@ -125,3 +125,23 @@ class BacktestNotCompleted(DomainError):
 class SandboxExecutionForbidden(DomainError):
     code = "SANDBOX_EXECUTION_FORBIDDEN"
     http_status = 403
+
+
+class RiskDisclaimerRequired(DomainError):
+    code = "RISK_DISCLAIMER_REQUIRED"
+    http_status = 400
+
+
+class DisclaimerVersionMismatch(DomainError):
+    code = "DISCLAIMER_VERSION_MISMATCH"
+    http_status = 409
+
+
+class LivePreflightFailed(DomainError):
+    code = "LIVE_PREFLIGHT_FAILED"
+    http_status = 409
+
+
+class ManualResumeRequired(DomainError):
+    code = "MANUAL_RESUME_REQUIRED"
+    http_status = 409

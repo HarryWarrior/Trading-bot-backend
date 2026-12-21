@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 
@@ -49,6 +49,22 @@ class DemoMandate:
     max_consecutive_losses: int
     auto_pause_on_breach: bool = True
     allow_min_lot_floor_override: bool = False
+
+
+@dataclass(frozen=True)
+class PendingSettlement:
+    """Entry snapshot retained until journal returns the closed MT5 trade for real PnL/R."""
+
+    position_ticket: int
+    initial_sl: Decimal | None = None
+    initial_risk_dist: Decimal | None = None
+    entry_price: Decimal = Decimal("0")
+    volume_lots: Decimal = Decimal("0")
+    tick_value: Decimal | None = None
+    tick_size: Decimal | None = None
+    side: str = "BUY"
+    symbol: str = ""
+    closed_detected_at: datetime | None = None
 
 
 def compute_magic_number(deployment_id: str) -> int:
@@ -99,6 +115,13 @@ class Deployment:
     last_bar_time: datetime | None = None
     last_error: str | None = None
     circuit_breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
+    source_demo_account_ref: str | None = None
+    requires_manual_resume: bool = False
+    live_disclaimer_version: str | None = None
+    live_disclaimer_accepted_at: datetime | None = None
+    live_max_consecutive_losses: int | None = None
+    pending_settlements: tuple[PendingSettlement, ...] = ()
+    settled_position_tickets: tuple[str, ...] = ()
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -175,7 +198,7 @@ class Deployment:
             paper_trades_count=0,
             sim_paper_trades_count=0,
             daily_realized_loss_usd=Decimal("0.00"),
-            daily_loss_date=now.date().isoformat(),
+            daily_loss_date=now.astimezone(UTC).date().isoformat(),
             strategy_kind=strategy_kind,
             definition_sha256=definition_sha256,
             baseline_backtest_run_id=baseline_backtest_run_id,
@@ -226,17 +249,60 @@ class Deployment:
     def pause(self, now: datetime) -> Deployment:
         return replace(self, status=DeploymentStatus.PAUSED, updated_at=now)
 
-    def promote_live(self, mandate_id: str, now: datetime) -> Deployment:
+    def promote_live(
+        self,
+        mandate_id: str,
+        now: datetime,
+        *,
+        target_account_ref: str | None = None,
+        target_broker_symbol: str | None = None,
+        live_disclaimer_version: str | None = None,
+        live_disclaimer_accepted_at: datetime | None = None,
+        live_max_consecutive_losses: int | None = None,
+        is_real_target: bool = False,
+    ) -> Deployment:
         if self.has_unresolved_mismatch:
             raise PromotionGateRejected("Resolve open BookMismatch before live promotion")
         if self.paper_trades_count < self.min_paper_trades:
             raise PromotionGateRejected(
                 f"Promotion requires {self.min_paper_trades} broker_demo closed trades; have {self.paper_trades_count}"
             )
+        new_account = (target_account_ref or self.account_ref).strip()
+        new_broker_symbol = (target_broker_symbol or self.effective_broker_symbol).strip().upper()
+        if is_real_target:
+            return replace(
+                self,
+                mode=DeploymentMode.LIVE,
+                status=DeploymentStatus.LIVE_RUNNING,
+                source_demo_account_ref=self.source_demo_account_ref or self.account_ref,
+                account_ref=new_account,
+                broker_symbol=new_broker_symbol,
+                active_mandate_id=mandate_id,
+                allow_min_lot_floor_override=False,
+                open_positions=(),
+                position_states=(),
+                pending_commands=(),
+                pending_settlements=(),
+                daily_realized_loss_usd=Decimal("0.00"),
+                daily_loss_date=now.astimezone(UTC).date().isoformat(),
+                consecutive_losses=0,
+                circuit_breaker=CircuitBreaker(),
+                requires_manual_resume=False,
+                live_disclaimer_version=live_disclaimer_version,
+                live_disclaimer_accepted_at=live_disclaimer_accepted_at,
+                live_max_consecutive_losses=live_max_consecutive_losses,
+                last_evaluated_bar_time=None,
+                last_bar_time=None,
+                last_error=None,
+                runner_error=None,
+                updated_at=now,
+            )
         return replace(
             self,
             mode=DeploymentMode.LIVE,
             status=DeploymentStatus.LIVE_RUNNING,
+            account_ref=new_account,
+            broker_symbol=new_broker_symbol,
             active_mandate_id=mandate_id,
             last_error=None,
             runner_error=None,

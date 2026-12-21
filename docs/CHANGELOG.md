@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added (Spec 018)
+- `services/journal`:
+  - Added `TradeRepository.get_by_position`, `GetTradeByPosition`, and service-key guarded `GET /api/v1/journal/internal/trades/by-position?user_id=&account_ref=&position_id=` (`source="mt5"`, `404` on missing or cross-tenant) for exact real-money PnL/R settlement.
+- `services/execution`:
+  - Added pure canonical bilingual legal risk disclosure (`domain/disclaimer.py`: `LIVE_RISK_DISCLAIMER_VERSION = "2026-12-v1"`, deterministic `sha256`, 4 required clauses, immutable `DisclaimerAcceptance` persisted in MongoDB `disclaimer_acceptances`), 8-check `evaluate_live_preflight` (fail-closed `demo_gate_and_parity_passed` requiring `baseline is not None`, `sufficient_sample` vs `dep.min_paper_trades`, `orders_queued > 0`, `status != "high_drift"`, rejecting `allow_min_lot_floor_override=True` on `real`), `unpriced_closures_count` on `ParityDriftReport`, and new error codes (`400 RISK_DISCLAIMER_REQUIRED`, `409 DISCLAIMER_VERSION_MISMATCH`, `409 LIVE_PREFLIGHT_FAILED`, `409 MANUAL_RESUME_REQUIRED`).
+  - Generalized `demo_step.py` into `step_managed_broker` shared by `BROKER_DEMO` and `LIVE` with non-USD `tick_value` fail-closed (`SKIPPED_INVALID` on `real`), `ACKED_DONE`-only `MODIFY_SL_TP` SL/BE commits, account-level combined exposure & daily loss guards (`d.mode == dep.mode`, counting in-flight `OPEN_MARKET` `pending_commands`), active `Mandate` sizing & `evaluate_order_guard`, UTC `date()` daily resets, and `magic`-scoped `HALT`.
+  - Added `JournalGateway`/`JournalHttpGateway` and idempotent `pending_settlements` snapshot retention & ticket dedupe in `ReconcileDeployment` (`r_multiple` strictly from entry `initial_sl` snapshot, UTC `close_time` attribution, `consecutive_losses` reset only on `net_pnl_usd > 0`).
+  - Enforced strict `no-auto-resume` on `LIVE` (`auto_pause_on_breach=True` unconditionally, `requires_manual_resume=True`, account disarm + sibling `LIVE` pause/audit on any breach, mode violation, `BookMismatch`, `BrokerAmbiguousTimeout`, or runner exception) with `Spec 009` audit events (`execution.live_disclaimer_accepted`, `execution.live_circuit_breaker_paused`, `execution.live_mode_violation`, `execution.live_resumed`).
+  - Added `GET /api/v1/execution/live-disclaimer`, `GET /api/v1/execution/deployments/{id}/live-preflight`, `POST /api/v1/execution/deployments/{id}/resume-live`, upgraded `POST /api/v1/execution/deployments/{id}/promote-live` for cross-account Demo→Real promotion (preserving `source_demo_account_ref`, asserting `source != target` and `magic_number` uniqueness, clearing demo state, forcing `allow_min_lot_floor_override=False`, backward-compatible with Spec 003 `expected_trade_mode="demo"`), and added additive `DeploymentOut` / `ParityDriftOut` fields.
+
 ### Added (Spec 016)
 - `libs/shared`:
   - Added `account_kind: str = "standard"` to `CurrentUser` and `decode_access_token` (`trading_shared.auth`) for `Spec 015` discovery sandbox enforcement.

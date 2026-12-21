@@ -264,8 +264,8 @@ async def test_spec003_end_to_end_strategy_backtest_paper_live_halt_and_isolatio
         },
         headers=alice.headers,
     )
-    assert real_mismatch.status_code == 409
-    assert real_mismatch.json()["error"]["code"] == "ACCOUNT_MODE_MISMATCH"
+    assert real_mismatch.status_code == 400
+    assert real_mismatch.json()["error"]["code"] == "RISK_DISCLAIMER_REQUIRED"
 
     promoted = await stack.execution.post(
         f"{EXECUTION}/deployments/{dep_id}/promote-live",

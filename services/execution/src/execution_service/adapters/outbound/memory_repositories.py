@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from execution_service.domain.deployment import Deployment, DeploymentStatus
+from execution_service.domain.disclaimer import DisclaimerAcceptance
 from execution_service.domain.kill_switch import KillSwitchState
 from execution_service.domain.ledger import GENESIS_HASH, SessionRecord, build_session_record
 from execution_service.domain.mandate import Mandate
@@ -17,6 +18,7 @@ class InMemoryExecutionStore:
         self.mandates: dict[str, Mandate] = {}
         self.events: dict[tuple[str, str], list[SessionRecord]] = {}
         self.kill_switches: dict[str, KillSwitchState] = {}
+        self.disclaimer_acceptances: list[DisclaimerAcceptance] = []
 
     async def create_deployment(self, deployment: Deployment) -> None:
         self.deployments[deployment.id] = deployment
@@ -79,6 +81,18 @@ class InMemoryExecutionStore:
 
     async def save_kill_switch(self, state: KillSwitchState) -> None:
         self.kill_switches[state.user_id] = state
+
+    async def save_disclaimer_acceptance(self, acceptance: DisclaimerAcceptance) -> None:
+        self.disclaimer_acceptances.append(acceptance)
+
+    async def list_disclaimer_acceptances(
+        self, user_id: str, deployment_id: str
+    ) -> list[DisclaimerAcceptance]:
+        return [
+            a
+            for a in self.disclaimer_acceptances
+            if a.user_id == user_id and a.deployment_id == deployment_id
+        ]
 
 
 class InMemoryLeaseRepository:

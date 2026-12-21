@@ -17,6 +17,7 @@ from journal_service.adapters.outbound.system_clock import SystemClock
 from journal_service.adapters.outbound.uuid_ids import UuidIdGenerator
 from journal_service.application.use_cases.get_dataset import GetDataset
 from journal_service.application.use_cases.get_trade import GetTrade
+from journal_service.application.use_cases.get_trade_by_position import GetTradeByPosition
 from journal_service.application.use_cases.import_report import ImportReport
 from journal_service.application.use_cases.ingest_deals import IngestDeals
 from journal_service.application.use_cases.ingest_mt5_history import IngestMt5History
@@ -38,6 +39,7 @@ class Container:
     list_imports: ListImports
     list_trades: ListTrades
     get_trade: GetTrade
+    get_trade_by_position: GetTradeByPosition
     list_accounts: ListAccounts
     get_dataset: GetDataset
 
@@ -69,6 +71,7 @@ def build_container(settings: JournalSettings) -> Container:
         list_imports=ListImports(imports),
         list_trades=ListTrades(trades),
         get_trade=GetTrade(trades),
+        get_trade_by_position=GetTradeByPosition(trades),
         list_accounts=ListAccounts(trades),
         get_dataset=GetDataset(trades, balances),
     )

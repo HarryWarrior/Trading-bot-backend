@@ -95,3 +95,22 @@ class PendingCommandRef:
     tp: Decimal | None = None
     action: str = "OPEN_MARKET"
     position_ticket: int | None = None
+
+
+@dataclass(frozen=True)
+class JournalTradeInfo:
+    """Closed real MT5 trade returned by journal for PnL/R settlement."""
+
+    position_id: str
+    symbol: str
+    side: str
+    volume_lots: Decimal
+    open_time: datetime
+    close_time: datetime
+    open_price: Decimal
+    close_price: Decimal
+    net_pnl_usd: Decimal
+    commission: Decimal = Decimal("0")
+    swap: Decimal = Decimal("0")
+    stop_loss: Decimal | None = None
+    source: str = "mt5"
