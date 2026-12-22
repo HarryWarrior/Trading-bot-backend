@@ -1,0 +1,16 @@
+.git
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+data/raw
+data/private
+.env
+.env.*
+deploy/.env
+deploy/.env.*
+*.ex5
+*.log

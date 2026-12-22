@@ -1,0 +1,88 @@
+# Traefik production file provider: single gateway port routing /api/v1/<service>
+# to backend containers and everything else (/) to the static Nuxt frontend container.
+# Service containers listen on port 8000, except backtester:8007 and execution:8008.
+http:
+  routers:
+    auth:
+      rule: PathPrefix(`/api/v1/auth`)
+      service: auth
+      entryPoints: [web]
+      priority: 50
+    journal:
+      rule: PathPrefix(`/api/v1/journal`)
+      service: journal
+      entryPoints: [web]
+      priority: 50
+    analytics:
+      rule: PathPrefix(`/api/v1/analytics`)
+      service: analytics
+      entryPoints: [web]
+      priority: 50
+    mt5-bridge:
+      rule: PathPrefix(`/api/v1/mt5-bridge`)
+      service: mt5-bridge
+      entryPoints: [web]
+      priority: 100
+    strategies:
+      rule: PathPrefix(`/api/v1/strategies`)
+      service: strategies
+      entryPoints: [web]
+      priority: 50
+    backtester:
+      rule: PathPrefix(`/api/v1/backtester`)
+      service: backtester
+      entryPoints: [web]
+      priority: 50
+    execution:
+      rule: PathPrefix(`/api/v1/execution`)
+      service: execution
+      entryPoints: [web]
+      priority: 50
+    audit:
+      rule: PathPrefix(`/api/v1/audit`) && Method(`GET`)
+      service: audit
+      entryPoints: [web]
+      priority: 50
+    frontend:
+      rule: PathPrefix(`/`)
+      service: frontend
+      entryPoints: [web]
+      priority: 1
+
+  services:
+    auth:
+      loadBalancer:
+        servers:
+          - url: http://auth:8000
+    journal:
+      loadBalancer:
+        servers:
+          - url: http://journal:8000
+    analytics:
+      loadBalancer:
+        servers:
+          - url: http://analytics:8000
+    mt5-bridge:
+      loadBalancer:
+        servers:
+          - url: http://mt5-bridge:8000
+    strategies:
+      loadBalancer:
+        servers:
+          - url: http://strategies:8000
+    backtester:
+      loadBalancer:
+        servers:
+          - url: http://backtester:8007
+    execution:
+      loadBalancer:
+        servers:
+          - url: http://execution:8008
+    audit:
+      loadBalancer:
+        servers:
+          - url: http://audit:8000
+    frontend:
+      loadBalancer:
+        servers:
+          - url: http://frontend:80

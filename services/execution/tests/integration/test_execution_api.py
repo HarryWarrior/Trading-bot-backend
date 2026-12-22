@@ -245,20 +245,21 @@ async def test_execution_api_paper_promote_live_halt_and_isolation(mongo_db):
                 "symbol": "EURUSD",
                 "timeframe": "M15",
                 "account_ref": "123@Demo",
-                "min_paper_trades": 1,
+                "min_paper_trades": 0,
             },
             headers=auth("alice"),
         )
         assert created.status_code == 201
         dep_id = created.json()["data"]["deployment"]["id"]
 
-        # Start & step paper
+        # Start & step paper (D1: sim_paper increments sim_paper_trades_count, never paper_trades_count)
         assert (
             await client.post(f"{BASE}/deployments/{dep_id}/start-paper", headers=auth("alice"))
         ).status_code == 200
         step_p = await client.post(f"{BASE}/deployments/{dep_id}/step", headers=auth("alice"))
         assert step_p.status_code == 200
-        assert step_p.json()["data"]["deployment"]["paper_trades_count"] == 1
+        assert step_p.json()["data"]["deployment"]["paper_trades_count"] == 0
+        assert step_p.json()["data"]["deployment"]["sim_paper_trades_count"] == 1
 
         # Promote to live with immutable Mandate (max_position_lots=0.15 clamps 0.50 -> 0.15)
         exp = (datetime.now(UTC) + timedelta(days=7)).isoformat().replace("+00:00", "Z")
@@ -314,6 +315,77 @@ async def test_execution_api_paper_promote_live_halt_and_isolation(mongo_db):
         assert (await client.get(f"{BASE}/deployments", headers=auth("bob"))).json()["data"][
             "items"
         ] == []
+
+
+async def test_custom_dsl_deployment_blocked_until_promotion_readiness_passes(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from execution_service.adapters.outbound.memory_repositories import InMemoryExecutionStore
+
+    class StubCustomStrategies:
+        def __init__(self) -> None:
+            self.paper_ready = False
+
+        async def resolve_version(self, user_id, strategy_id, version_id):
+            return {
+                "id": version_id or "ver-dsl",
+                "strategy_id": strategy_id,
+                "kind": "custom_dsl",
+                "template_key": None,
+                "definition_sha256": "sha-dsl-api",
+                "params": {},
+            }
+
+        async def check_promotion_readiness(self, user_id, strategy_id, version_id):
+            return {
+                "paper_ready": self.paper_ready,
+                "blocking_reasons": [] if self.paper_ready else ["Spec 010 rigor required"],
+            }
+
+        async def evaluate(self, user_id, strategy_id, version_id, symbol, bars, open_positions):
+            return []
+
+    strategies = StubCustomStrategies()
+    app = create_app(
+        _settings(),
+        store=InMemoryExecutionStore(),
+        strategies=strategies,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://exec.test"
+    ) as client:
+        created = await client.post(
+            f"{BASE}/deployments",
+            json={
+                "name": "Custom DSL Live Guard",
+                "strategy_id": "strat-dsl",
+                "strategy_version_id": "ver-dsl",
+                "symbol": "EURUSD",
+                "timeframe": "M15",
+                "account_ref": "123@Demo",
+                "min_paper_trades": 0,
+            },
+            headers=auth("alice"),
+        )
+        assert created.status_code == 201, created.text
+        dep_data = created.json()["data"]["deployment"]
+        assert dep_data["strategy_kind"] == "custom_dsl"
+        assert dep_data["definition_sha256"] == "sha-dsl-api"
+        assert dep_data["template_key"] is None
+        dep_id = dep_data["id"]
+
+        blocked_paper = await client.post(
+            f"{BASE}/deployments/{dep_id}/start-paper", headers=auth("alice")
+        )
+        assert blocked_paper.status_code == 409
+        assert blocked_paper.json()["error"]["code"] == "PROMOTION_GATE_BLOCKED"
+
+        strategies.paper_ready = True
+        ok_paper = await client.post(
+            f"{BASE}/deployments/{dep_id}/start-paper", headers=auth("alice")
+        )
+        assert ok_paper.status_code == 200
+        assert ok_paper.json()["data"]["deployment"]["status"] == "paper_running"
 
 
 def test_websocket_quotes_requires_jwt_and_streams_deltas():

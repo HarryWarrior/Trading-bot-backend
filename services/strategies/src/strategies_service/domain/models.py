@@ -72,6 +72,8 @@ class CausalSignal:
     tp_distance: Decimal | None
     reason: str = ""
     context: dict[str, str] = field(default_factory=dict)
+    exit_long: bool = False
+    exit_short: bool = False
 
 
 class CausalMarketView:
@@ -115,6 +117,8 @@ class StrategyTemplate:
     default_params: dict[str, Any]
     param_schema: dict[str, Any]
     supported_timeframes: tuple[str, ...]
+    market_regime: str = "trend"
+    recommended_risk_config: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -123,11 +127,18 @@ class StrategyVersion:
     user_id: str
     strategy_id: str
     version_number: int
-    template_key: str
+    template_key: str | None
     params: dict[str, Any]
     causality_mode: Literal["closed_bar"]
     notes: str | None
     created_at: datetime
+    risk_config: dict[str, Any] | None = None
+    execution_guards: dict[str, Any] | None = None
+    kind: Literal["template", "custom_dsl"] = "template"
+    definition: dict[str, Any] | None = None
+    definition_sha256: str | None = None
+    warmup_bars: int = 0
+    last_rigor_run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,8 +146,15 @@ class UserStrategy:
     id: str
     user_id: str
     name: str
-    template_key: str
+    template_key: str | None
     description: str | None
     active_version: int
     created_at: datetime
     updated_at: datetime
+    kind: Literal["template", "custom_dsl"] = "template"
+    blueprint_key: str | None = None
+    active_version_id: str | None = None
+    is_favorite: bool = False
+    is_locked: bool = False
+    locked_at: datetime | None = None
+    locked_reason: str | None = None

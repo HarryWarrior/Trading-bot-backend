@@ -214,7 +214,41 @@ async def test_spec003_end_to_end_strategy_backtest_paper_live_halt_and_isolatio
         f"{EXECUTION}/deployments/{dep_id}/step", headers=alice.headers
     )
     assert paper_step.status_code == 200, paper_step.text
-    assert paper_step.json()["data"]["deployment"]["paper_trades_count"] == 1
+    assert paper_step.json()["data"]["deployment"]["paper_trades_count"] == 0
+    assert paper_step.json()["data"]["deployment"]["sim_paper_trades_count"] == 1
+
+    # D1: sim_paper never satisfies min_paper_trades; create a min_paper_trades=0 deployment for live checks
+    still_blocked = await stack.execution.post(
+        f"{EXECUTION}/deployments/{dep_id}/promote-live",
+        json={
+            "expected_trade_mode": "demo",
+            "max_daily_loss_usd": "200.00",
+            "max_position_lots": "0.15",
+            "max_open_positions": 2,
+            "allowed_symbols": ["EURUSD"],
+            "expires_at": exp_iso,
+            "consent_phrase": "promote-live",
+        },
+        headers=alice.headers,
+    )
+    assert still_blocked.status_code == 409
+    assert still_blocked.json()["error"]["code"] == "PROMOTION_GATE_REJECTED"
+
+    dep_live_resp = await stack.execution.post(
+        f"{EXECUTION}/deployments",
+        json={
+            "name": "EURUSD Live Direct",
+            "strategy_id": strat_id,
+            "strategy_version_id": ver_id,
+            "symbol": "EURUSD",
+            "timeframe": "M15",
+            "account_ref": ACCOUNT_REF,
+            "min_paper_trades": 0,
+        },
+        headers=alice.headers,
+    )
+    assert dep_live_resp.status_code == 201
+    dep_id = dep_live_resp.json()["data"]["deployment"]["id"]
 
     # 7. Promote to live (demo Mandate clamps lots 0.30 -> 0.15) & enforce trade_mode match
     real_mismatch = await stack.execution.post(
@@ -230,8 +264,8 @@ async def test_spec003_end_to_end_strategy_backtest_paper_live_halt_and_isolatio
         },
         headers=alice.headers,
     )
-    assert real_mismatch.status_code == 409
-    assert real_mismatch.json()["error"]["code"] == "ACCOUNT_MODE_MISMATCH"
+    assert real_mismatch.status_code == 400
+    assert real_mismatch.json()["error"]["code"] == "RISK_DISCLAIMER_REQUIRED"
 
     promoted = await stack.execution.post(
         f"{EXECUTION}/deployments/{dep_id}/promote-live",
@@ -414,3 +448,93 @@ async def test_spec003_end_to_end_strategy_backtest_paper_live_halt_and_isolatio
     assert (await stack.journal.get(f"{JOURNAL}/trades", headers=bob.headers)).json()["data"][
         "items"
     ] == []
+
+
+async def test_spec010_params_override_and_favorites_cross_service(stack: Stack):
+    alice = await stack.register()
+    now = datetime.now(UTC)
+    candles = _crossover_candles(now)
+
+    # Seed candles via backtester CSV import
+    csv_lines = ["time,open,high,low,close,volume,spread_points"] + [
+        f"{c['time']},{c['open']},{c['high']},{c['low']},{c['close']},{c['tick_volume']},{c['spread_points']}"
+        for c in candles
+    ]
+    imp = await stack.backtester.post(
+        f"{BACKTESTER}/candles/import",
+        json={"symbol": "EURUSD", "timeframe": "M15", "csv_content": "\n".join(csv_lines)},
+        headers=alice.headers,
+    )
+    assert imp.status_code == 201
+
+    strat = await stack.strategies.post(
+        f"{STRATEGIES}",
+        json={
+            "name": "Spec010 Override E2E",
+            "template_key": "ema_atr_trend",
+            "params": {"fast_period": 5, "slow_period": 15, "atr_period": 5},
+            "risk_config": {"sl_mode": "pips", "sl_pips": 20.0, "target_rr": 2.0},
+            "execution_guards": {"max_spread_pips": 2.5},
+        },
+        headers=alice.headers,
+    )
+    assert strat.status_code == 201
+    strat_id = strat.json()["data"]["strategy"]["id"]
+    ver_id = strat.json()["data"]["version"]["id"]
+    assert strat.json()["data"]["version"]["risk_config"]["sl_pips"] == 20.0
+
+    # Valid params_override runs end-to-end through StrategiesHttpGateway -> /internal/signals
+    bt_ok = await stack.backtester.post(
+        f"{BACKTESTER}/runs",
+        json={
+            "strategy_id": strat_id,
+            "strategy_version_id": ver_id,
+            "symbol": "EURUSD",
+            "timeframe": "M15",
+            "initial_balance": "5000.00",
+            "run_sync": True,
+            "params_override": {"fast_period": 3, "slow_period": 7},
+        },
+        headers=alice.headers,
+    )
+    assert bt_ok.status_code == 201, bt_ok.text
+    run_ok = bt_ok.json()["data"]["run"]
+    assert run_ok["status"] == "completed"
+    assert run_ok["params"]["fast_period"] == 3
+    assert run_ok["params"]["slow_period"] == 7
+    assert "payoff_ratio" in run_ok["metrics"]
+
+    # Invalid params_override is rejected strictly by strategies_service and fails the run cleanly
+    bt_bad = await stack.backtester.post(
+        f"{BACKTESTER}/runs",
+        json={
+            "strategy_id": strat_id,
+            "strategy_version_id": ver_id,
+            "symbol": "EURUSD",
+            "timeframe": "M15",
+            "initial_balance": "5000.00",
+            "run_sync": True,
+            "params_override": {"fast_period": 50, "slow_period": 10},
+        },
+        headers=alice.headers,
+    )
+    assert bt_bad.status_code == 201
+    assert bt_bad.json()["data"]["run"]["status"] == "failed"
+    assert "slow_period" in bt_bad.json()["data"]["run"]["error_message"]
+
+    # Favorite toggle + filter
+    fav = await stack.backtester.patch(
+        f"{BACKTESTER}/runs/{run_ok['id']}/favorite",
+        json={"is_favorite": True},
+        headers=alice.headers,
+    )
+    assert fav.status_code == 200
+    assert fav.json()["data"]["run"]["is_favorite"] is True
+
+    fav_list = await stack.backtester.get(
+        f"{BACKTESTER}/runs",
+        params={"favorites_only": "true"},
+        headers=alice.headers,
+    )
+    assert fav_list.status_code == 200
+    assert [r["id"] for r in fav_list.json()["data"]["items"]] == [run_ok["id"]]

@@ -103,13 +103,13 @@ async def test_promote_mandate_halt_and_resume_emit_audit_and_halt_never_blocks(
     )
     dep = await StartPaper(store, clock, ids).execute("trader-1", dep.id)
 
-    promote = PromoteToLive(store, StubBroker("demo"), clock, ids, audit=audit)
-    # Denied promotion (wrong trade mode)
+    promote = PromoteToLive(store, StubBroker("real"), clock, ids, audit=audit)
+    # Denied promotion (wrong trade mode on demo target)
     with pytest.raises(AccountModeMismatch):
         await promote.execute(
             user_id="trader-1",
             deployment_id=dep.id,
-            expected_trade_mode="real",
+            expected_trade_mode="demo",
             max_daily_loss_usd=Decimal("100"),
             max_position_lots=Decimal("0.10"),
             max_open_positions=2,
@@ -120,7 +120,8 @@ async def test_promote_mandate_halt_and_resume_emit_audit_and_halt_never_blocks(
     assert audit.events[-1].action == "execution.promote_live"
     assert audit.events[-1].outcome == "denied"
 
-    # Successful mandate + live promotion
+    promote = PromoteToLive(store, StubBroker("demo"), clock, ids, audit=audit)
+    # Successful mandate + live promotion (Spec 003 demo target compatibility)
     await promote.execute(
         user_id="trader-1",
         deployment_id=dep.id,

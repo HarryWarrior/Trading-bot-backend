@@ -28,6 +28,14 @@ class QuoteData:
     volume_step: Decimal
     volume_max: Decimal
     tick_time: datetime
+    contract_size: Decimal = Decimal("100000")
+    tick_size: Decimal | None = None
+    tick_value: Decimal | None = None
+    pip_size: Decimal | None = None
+    stops_level: int = 0
+    freeze_level: int = 0
+    market_open: bool = True
+    spread_points: int | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +66,9 @@ class AccountInfo:
     balance: Decimal
     equity: Decimal
     status: str
+    order_execution_enabled: bool = True
+    allow_real_execution: bool = False
+    last_heartbeat_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -82,3 +93,24 @@ class PendingCommandRef:
     volume_lots: Decimal
     sl: Decimal | None = None
     tp: Decimal | None = None
+    action: str = "OPEN_MARKET"
+    position_ticket: int | None = None
+
+
+@dataclass(frozen=True)
+class JournalTradeInfo:
+    """Closed real MT5 trade returned by journal for PnL/R settlement."""
+
+    position_id: str
+    symbol: str
+    side: str
+    volume_lots: Decimal
+    open_time: datetime
+    close_time: datetime
+    open_price: Decimal
+    close_price: Decimal
+    net_pnl_usd: Decimal
+    commission: Decimal = Decimal("0")
+    swap: Decimal = Decimal("0")
+    stop_loss: Decimal | None = None
+    source: str = "mt5"

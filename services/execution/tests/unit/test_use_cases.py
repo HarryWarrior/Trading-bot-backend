@@ -281,3 +281,107 @@ async def test_live_ambiguous_timeout_transitions_to_reconciling_and_blocks_retr
     types = [e.event_type for e in events]
     assert "CLAMP_EVENT" in types
     assert "AMBIGUOUS_TIMEOUT" in types
+
+
+async def test_custom_dsl_promotion_gate_blocks_paper_and_live_until_ready():
+    from execution_service.adapters.outbound.memory_repositories import InMemoryExecutionStore
+    from execution_service.application.use_cases.coordinator import (
+        CreateDeployment,
+        PromoteToLive,
+        StartPaper,
+    )
+    from execution_service.domain.errors import PromotionGateBlocked
+    from execution_service.domain.models import AccountInfo
+
+    class StubCustomStrategies:
+        def __init__(self, paper_ready: bool) -> None:
+            self.paper_ready = paper_ready
+
+        async def resolve_version(self, user_id, strategy_id, version_id):
+            return {
+                "id": version_id or "v1",
+                "strategy_id": strategy_id,
+                "kind": "custom_dsl",
+                "template_key": None,
+                "definition_sha256": "sha-dsl-1",
+                "params": {},
+            }
+
+        async def check_promotion_readiness(self, user_id, strategy_id, version_id):
+            return {
+                "paper_ready": self.paper_ready,
+                "blocking_reasons": [] if self.paper_ready else ["Backtest rigor missing"],
+            }
+
+        async def evaluate(self, user_id, strategy_id, version_id, symbol, bars, open_positions):
+            return []
+
+    class StubBroker:
+        async def get_account(self, user_id, account_ref):
+            return AccountInfo(
+                account_ref, "demo", "hedging", Decimal("5000"), Decimal("5000"), "connected"
+            )
+
+        async def arm_account(self, user_id, account_ref, armed):
+            pass
+
+        async def place_market_order(self, **kwargs):
+            raise NotImplementedError
+
+        async def close_position(self, **kwargs):
+            raise NotImplementedError
+
+        async def list_open_positions(self, user_id, account_ref):
+            return []
+
+    store = InMemoryExecutionStore()
+    clock = FakeClock()
+    ids = FakeIds()
+    strategies = StubCustomStrategies(paper_ready=False)
+
+    dep = await CreateDeployment(store, strategies, clock, ids).execute(
+        user_id="u1",
+        name="Custom DSL Bot",
+        strategy_id="s-dsl",
+        strategy_version_id="v1",
+        symbol="EURUSD",
+        timeframe="M15",
+        account_ref="123@Demo",
+        min_paper_trades=0,
+    )
+    assert dep.strategy_kind == "custom_dsl"
+    assert dep.definition_sha256 == "sha-dsl-1"
+    assert dep.template_key is None
+
+    with pytest.raises(PromotionGateBlocked):
+        await StartPaper(store, clock, ids, strategies=strategies).execute("u1", dep.id)
+
+    with pytest.raises(PromotionGateBlocked):
+        await PromoteToLive(store, StubBroker(), clock, ids, strategies=strategies).execute(
+            user_id="u1",
+            deployment_id=dep.id,
+            expected_trade_mode="demo",
+            max_daily_loss_usd=Decimal("100"),
+            max_position_lots=Decimal("0.20"),
+            max_open_positions=2,
+            allowed_symbols=["EURUSD"],
+            expires_at=clock.now() + timedelta(days=7),
+            consent_phrase="promote-live",
+        )
+
+    strategies.paper_ready = True
+    started = await StartPaper(store, clock, ids, strategies=strategies).execute("u1", dep.id)
+    assert started.status == DeploymentStatus.PAPER_RUNNING
+
+    promoted = await PromoteToLive(store, StubBroker(), clock, ids, strategies=strategies).execute(
+        user_id="u1",
+        deployment_id=dep.id,
+        expected_trade_mode="demo",
+        max_daily_loss_usd=Decimal("100"),
+        max_position_lots=Decimal("0.20"),
+        max_open_positions=2,
+        allowed_symbols=["EURUSD"],
+        expires_at=clock.now() + timedelta(days=7),
+        consent_phrase="promote-live",
+    )
+    assert promoted.status == DeploymentStatus.LIVE_RUNNING

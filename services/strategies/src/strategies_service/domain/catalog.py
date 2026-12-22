@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -46,6 +47,25 @@ STRATEGY_CATALOG: tuple[StrategyTemplate, ...] = (
             "point": {"type": "float", "min": 0.000001, "max": 1.0},
         },
         supported_timeframes=("M5", "M15", "M30", "H1", "H4", "D1"),
+        market_regime="trend",
+        recommended_risk_config={
+            "sl_mode": "atr_multiple",
+            "sl_atr_mult": 1.5,
+            "sl_pips": None,
+            "tp_mode": "rr_multiple",
+            "target_rr": 2.0,
+            "tp_atr_mult": None,
+            "tp_pips": None,
+            "sizing_mode": "risk_pct_equity",
+            "fixed_lots": None,
+            "risk_pct": 1.0,
+            "risk_usd": None,
+            "be_trigger_r": None,
+            "be_offset_pips": 0.0,
+            "trail_mode": "atr",
+            "trail_atr_mult": 1.5,
+            "trail_r_mult": None,
+        },
     ),
     StrategyTemplate(
         key="rsi_mean_reversion",
@@ -74,6 +94,73 @@ STRATEGY_CATALOG: tuple[StrategyTemplate, ...] = (
             "point": {"type": "float", "min": 0.000001, "max": 1.0},
         },
         supported_timeframes=("M5", "M15", "M30", "H1", "H4"),
+        market_regime="range",
+        recommended_risk_config={
+            "sl_mode": "atr_multiple",
+            "sl_atr_mult": 1.5,
+            "sl_pips": None,
+            "tp_mode": "rr_multiple",
+            "target_rr": 1.5,
+            "tp_atr_mult": None,
+            "tp_pips": None,
+            "sizing_mode": "risk_pct_equity",
+            "fixed_lots": None,
+            "risk_pct": 1.0,
+            "risk_usd": None,
+            "be_trigger_r": None,
+            "be_offset_pips": 0.0,
+            "trail_mode": "none",
+            "trail_atr_mult": None,
+            "trail_r_mult": None,
+        },
+    ),
+    StrategyTemplate(
+        key="london_ny_breakout_rr",
+        name="London / NY Session Box Breakout (2.5R)",
+        description=(
+            "Causal Asian/pre-London range box breakout during London/NY UTC hours "
+            "with capped pip stop-loss and 2.5R target."
+        ),
+        default_params={
+            "box_start_utc": 0,
+            "box_end_utc": 7,
+            "trade_start_utc": 7,
+            "trade_end_utc": 16,
+            "sl_pips_cap": 20.0,
+            "target_rr": 2.5,
+            "volume_lots": 0.10,
+            "point": 0.00001,
+        },
+        param_schema={
+            "box_start_utc": {"type": "int", "min": 0, "max": 23},
+            "box_end_utc": {"type": "int", "min": 0, "max": 23},
+            "trade_start_utc": {"type": "int", "min": 0, "max": 23},
+            "trade_end_utc": {"type": "int", "min": 0, "max": 23},
+            "sl_pips_cap": {"type": "float", "min": 2.0, "max": 200.0},
+            "target_rr": {"type": "float", "min": 0.5, "max": 10.0},
+            "volume_lots": {"type": "float", "min": 0.01, "max": 50.0},
+            "point": {"type": "float", "min": 0.000001, "max": 1.0},
+        },
+        supported_timeframes=("M5", "M15", "M30", "H1"),
+        market_regime="session_breakout",
+        recommended_risk_config={
+            "sl_mode": "pips",
+            "sl_atr_mult": None,
+            "sl_pips": 20.0,
+            "tp_mode": "rr_multiple",
+            "target_rr": 2.5,
+            "tp_atr_mult": None,
+            "tp_pips": None,
+            "sizing_mode": "risk_pct_equity",
+            "fixed_lots": None,
+            "risk_pct": 1.0,
+            "risk_usd": None,
+            "be_trigger_r": 1.0,
+            "be_offset_pips": 1.0,
+            "trail_mode": "none",
+            "trail_atr_mult": None,
+            "trail_r_mult": None,
+        },
     ),
 )
 
@@ -116,6 +203,11 @@ def validate_template_params(template_key: str, raw_params: dict[str, Any]) -> d
         raise InvalidStrategyParams("slow_period must be strictly greater than fast_period")
     if template_key == "rsi_mean_reversion" and clean["overbought"] <= clean["oversold"] + 10.0:
         raise InvalidStrategyParams("overbought must exceed oversold by more than 10")
+    if template_key == "london_ny_breakout_rr":
+        if clean["box_start_utc"] == clean["box_end_utc"]:
+            raise InvalidStrategyParams("box_start_utc and box_end_utc must differ")
+        if clean["trade_start_utc"] == clean["trade_end_utc"]:
+            raise InvalidStrategyParams("trade_start_utc and trade_end_utc must differ")
     return clean
 
 
@@ -175,6 +267,100 @@ def _quantize_dist(value: float, point: float) -> Decimal:
     return (ticks * p).quantize(_PRICE_Q)
 
 
+def _in_hour_window(hour: int, start_hour: int, end_hour: int) -> bool:
+    if start_hour < end_hour:
+        return start_hour <= hour < end_hour
+    if start_hour > end_hour:
+        return hour >= start_hour or hour < end_hour
+    return True
+
+
+def _compute_london_ny_breakout_signals(
+    clean: dict[str, Any], bars: list[Bar], lots: Decimal, point: float
+) -> list[CausalSignal]:
+    box_start = int(clean["box_start_utc"])
+    box_end = int(clean["box_end_utc"])
+    trade_start = int(clean["trade_start_utc"])
+    trade_end = int(clean["trade_end_utc"])
+    sl_pips_cap = float(clean["sl_pips_cap"])
+    target_rr = float(clean["target_rr"])
+    p_dec = Decimal(str(point))
+    pip_dec = p_dec * Decimal("10") if p_dec in (Decimal("0.00001"), Decimal("0.001")) else p_dec
+    pip_float = float(pip_dec)
+
+    current_session_day: date | None = None
+    box_high: Decimal | None = None
+    box_low: Decimal | None = None
+    box_bars = 0
+    traded_sides: set[Side] = set()
+    signals: list[CausalSignal] = []
+
+    for i, bar in enumerate(bars):
+        utc_dt = bar.time.astimezone(UTC)
+        hour = utc_dt.hour
+        session_day = utc_dt.date()
+        if box_start > box_end and hour >= box_start:
+            session_day = session_day + timedelta(days=1)
+
+        if session_day != current_session_day:
+            current_session_day = session_day
+            box_high = None
+            box_low = None
+            box_bars = 0
+            traded_sides = set()
+
+        desired: Side | None = None
+        reason = ""
+        sl_dist: Decimal | None = None
+        tp_dist: Decimal | None = None
+
+        if _in_hour_window(hour, box_start, box_end):
+            box_high = bar.high if box_high is None else max(box_high, bar.high)
+            box_low = bar.low if box_low is None else min(box_low, bar.low)
+            box_bars += 1
+        elif (
+            _in_hour_window(hour, trade_start, trade_end)
+            and box_high is not None
+            and box_low is not None
+            and box_bars >= 1
+        ):
+            if bar.close > box_high and Side.BUY not in traded_sides:
+                desired = Side.BUY
+                reason = "london_ny_bullish_breakout"
+                traded_sides.add(Side.BUY)
+                raw_box_sl = float(bar.close - box_low)
+            elif bar.close < box_low and Side.SELL not in traded_sides:
+                desired = Side.SELL
+                reason = "london_ny_bearish_breakout"
+                traded_sides.add(Side.SELL)
+                raw_box_sl = float(box_high - bar.close)
+            else:
+                raw_box_sl = 0.0
+
+            if desired is not None:
+                bounded_sl = min(max(raw_box_sl, pip_float), sl_pips_cap * pip_float)
+                sl_dist = _quantize_dist(bounded_sl, point)
+                tp_dist = _quantize_dist(float(sl_dist) * target_rr, point)
+
+        signals.append(
+            CausalSignal(
+                bar_index=i,
+                time=bar.time,
+                desired_side=desired,
+                volume_lots=lots,
+                sl_distance=sl_dist,
+                tp_distance=tp_dist,
+                reason=reason,
+                context={
+                    "box_high": "" if box_high is None else f"{box_high:.5f}",
+                    "box_low": "" if box_low is None else f"{box_low:.5f}",
+                    "hour_utc": str(hour),
+                },
+            )
+        )
+    return signals
+
+
 def compute_causal_signals(
     template_key: str, params: dict[str, Any], bars: list[Bar]
 ) -> list[CausalSignal]:
@@ -183,10 +369,14 @@ def compute_causal_signals(
     if not bars:
         return []
 
-    closes = [float(b.close) for b in bars]
-    atrs = _atr_series(bars, clean["atr_period"])
     lots = Decimal(str(clean["volume_lots"])).quantize(Decimal("0.01"))
     point = float(clean["point"])
+
+    if template_key == "london_ny_breakout_rr":
+        return _compute_london_ny_breakout_signals(clean, bars, lots, point)
+
+    closes = [float(b.close) for b in bars]
+    atrs = _atr_series(bars, clean["atr_period"])
 
     if template_key == "ema_atr_trend":
         fast = _ema_series(closes, clean["fast_period"])
@@ -270,32 +460,58 @@ def signal_to_intents(
     open_positions: list[OpenPositionView],
 ) -> list[OrderIntent]:
     """Translate a causal bar signal into hedging-safe close + open OrderIntents."""
-    if signal.desired_side is None:
-        return []
-
     intents: list[OrderIntent] = []
-    opposite = Side.SELL if signal.desired_side == Side.BUY else Side.BUY
     ts_tag = int(signal.time.timestamp())
     seq = 0
+    closed_tickets: set[int] = set()
 
+    def add_close(pos: OpenPositionView, reason: str) -> None:
+        nonlocal seq
+        if pos.ticket in closed_tickets:
+            return
+        closed_tickets.add(pos.ticket)
+        seq += 1
+        close_side = Side.SELL if pos.side == Side.BUY else Side.BUY
+        intents.append(
+            OrderIntent(
+                intent_id=f"{symbol}-{ts_tag}-close-{pos.ticket}-{seq}",
+                symbol=symbol,
+                action=OrderAction.CLOSE_POSITION,
+                side=close_side,
+                volume_lots=pos.volume_lots,
+                position_ticket=pos.ticket,
+                reduce_only=True,
+                reason=reason,
+                context=signal.context,
+            )
+        )
+
+    exit_long = signal.exit_long or signal.context.get("exit_long") == "true"
+    exit_short = signal.exit_short or signal.context.get("exit_short") == "true"
+
+    if exit_long:
+        for pos in open_positions:
+            if pos.symbol == symbol and pos.side == Side.BUY:
+                add_close(pos, f"{signal.reason or 'dsl_exit'}_close_buy")
+
+    if exit_short:
+        for pos in open_positions:
+            if pos.symbol == symbol and pos.side == Side.SELL:
+                add_close(pos, f"{signal.reason or 'dsl_exit'}_close_sell")
+
+    if signal.desired_side is None:
+        return intents
+
+    opposite = Side.SELL if signal.desired_side == Side.BUY else Side.BUY
     for pos in open_positions:
         if pos.symbol == symbol and pos.side == opposite:
-            seq += 1
-            intents.append(
-                OrderIntent(
-                    intent_id=f"{symbol}-{ts_tag}-close-{pos.ticket}-{seq}",
-                    symbol=symbol,
-                    action=OrderAction.CLOSE_POSITION,
-                    side=signal.desired_side,
-                    volume_lots=pos.volume_lots,
-                    position_ticket=pos.ticket,
-                    reduce_only=True,
-                    reason=f"{signal.reason}_close_{opposite.value.lower()}",
-                    context=signal.context,
-                )
-            )
+            add_close(pos, f"{signal.reason}_close_{opposite.value.lower()}")
 
-    if not any(p.symbol == symbol and p.side == signal.desired_side for p in open_positions):
+    remaining_same_side = any(
+        p.symbol == symbol and p.side == signal.desired_side and p.ticket not in closed_tickets
+        for p in open_positions
+    )
+    if not remaining_same_side:
         sl_price = None
         tp_price = None
         if signal.sl_distance is not None:

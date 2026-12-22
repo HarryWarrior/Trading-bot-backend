@@ -6,5 +6,7 @@
   "terminal_build": 4755,
   "trade_mode": "demo",
   "margin_mode": "hedging",
-  "broker_timezone": "America/New_York+7"
+  "broker_timezone": "America/New_York+7",
+  "order_execution_enabled": true,
+  "allow_real_execution": false
 }

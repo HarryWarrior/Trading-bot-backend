@@ -168,6 +168,18 @@ async def list_trades(
     return ok(page, container.settings.version)
 
 
+@router.get("/internal/trades/by-position", dependencies=[Depends(_require_service_key)])
+async def get_internal_trade_by_position(
+    user_id: str = Query(min_length=1),
+    account_ref: str = Query(min_length=1),
+    position_id: str = Query(min_length=1),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[TradeEnvelope]:
+    """Service-key lookup for execution PnL settlement. Strictly scoped by user_id/account_ref."""
+    trade = await container.get_trade_by_position.execute(user_id, account_ref, position_id)
+    return ok(TradeEnvelope(trade=TradeOut.from_domain(trade)), container.settings.version)
+
+
 @router.get("/trades/{trade_id}")
 async def get_trade(
     trade_id: str,

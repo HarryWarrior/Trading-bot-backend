@@ -10,7 +10,12 @@ class StrategyGateway(Protocol):
     ) -> dict[str, Any]: ...
 
     async def compute_signals(
-        self, user_id: str, strategy_id: str, version_id: str, bars: list[Bar]
+        self,
+        user_id: str,
+        strategy_id: str,
+        version_id: str,
+        bars: list[Bar],
+        params_override: dict[str, Any] | None = None,
     ) -> list[CausalSignal]: ...
 
 

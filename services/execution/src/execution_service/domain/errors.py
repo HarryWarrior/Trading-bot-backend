@@ -72,6 +72,11 @@ class PromotionGateRejected(DomainError):
     http_status = 409
 
 
+class PromotionGateBlocked(DomainError):
+    code = "PROMOTION_GATE_BLOCKED"
+    http_status = 409
+
+
 class AccountModeMismatch(DomainError):
     code = "ACCOUNT_MODE_MISMATCH"
     http_status = 409
@@ -95,3 +100,48 @@ class BrokerUnavailable(DomainError):
 class LedgerTampered(DomainError):
     code = "LEDGER_TAMPERED"
     http_status = 500
+
+
+class VersionSaveRequired(DomainError):
+    code = "VERSION_SAVE_REQUIRED"
+    http_status = 409
+
+
+class PreflightFailed(DomainError):
+    code = "PREFLIGHT_FAILED"
+    http_status = 409
+
+
+class BacktestRunNotFound(DomainError):
+    code = "NOT_FOUND"
+    http_status = 404
+
+
+class BacktestNotCompleted(DomainError):
+    code = "BACKTEST_NOT_COMPLETED"
+    http_status = 409
+
+
+class SandboxExecutionForbidden(DomainError):
+    code = "SANDBOX_EXECUTION_FORBIDDEN"
+    http_status = 403
+
+
+class RiskDisclaimerRequired(DomainError):
+    code = "RISK_DISCLAIMER_REQUIRED"
+    http_status = 400
+
+
+class DisclaimerVersionMismatch(DomainError):
+    code = "DISCLAIMER_VERSION_MISMATCH"
+    http_status = 409
+
+
+class LivePreflightFailed(DomainError):
+    code = "LIVE_PREFLIGHT_FAILED"
+    http_status = 409
+
+
+class ManualResumeRequired(DomainError):
+    code = "MANUAL_RESUME_REQUIRED"
+    http_status = 409

@@ -8,11 +8,13 @@ from strategies_service.adapters.inbound.http.router import (
     register_strategies_error_mapping,
     router,
 )
+from strategies_service.application.ports.backtester_gateway import BacktesterGateway
 from strategies_service.application.ports.clock import Clock
 from strategies_service.application.ports.ids import IdGenerator
 from strategies_service.application.ports.strategy_repository import StrategyRepository
 from strategies_service.bootstrap import build_container
 from strategies_service.settings import StrategiesSettings
+from trading_shared.audit import AuditRecorder
 from trading_shared.errors import register_error_handlers
 from trading_shared.logging import configure_logging
 from trading_shared.request_id import RequestIdMiddleware
@@ -23,10 +25,19 @@ def create_app(
     repository: StrategyRepository | None = None,
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
+    backtester: BacktesterGateway | None = None,
+    audit: AuditRecorder | None = None,
 ) -> FastAPI:
     settings = settings or StrategiesSettings()
     configure_logging(settings.log_level, service_name=settings.service_name)
-    container = build_container(settings, repository=repository, clock=clock, ids=ids)
+    container = build_container(
+        settings,
+        repository=repository,
+        clock=clock,
+        ids=ids,
+        backtester=backtester,
+        audit=audit,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

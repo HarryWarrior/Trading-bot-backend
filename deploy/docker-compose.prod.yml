@@ -1,0 +1,233 @@
+# Single-port production stack for homelab/VPS (no Windows host required):
+#   - Traefik gateway on :8080 (routes / to static Nuxt Nginx frontend and /api/v1/* to services)
+#   - MetaTrader 5 under Wine + KasmVNC/noVNC web UI on :8085 (talks to http://traefik:8000 internally)
+#   - MongoDB 7 and all 8 Python backend microservices stay private on the Docker network.
+#
+# Copy deploy/.env.prod.example to .env and fill strong secrets before starting.
+services:
+  mongo:
+    image: mongo:7
+    command: ["--wiredTigerCacheSizeGB", "0.25"]
+    restart: unless-stopped
+    mem_limit: 512m
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  traefik:
+    image: traefik:v3.1
+    command:
+      - --providers.file.filename=/etc/traefik/dynamic.yml
+      - --providers.file.watch=true
+      - --entrypoints.web.address=:8000
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "${TRADING_PORT:-8080}:8000"
+    volumes:
+      - ./traefik/dynamic-prod.yml:/etc/traefik/dynamic.yml:ro
+    depends_on:
+      - frontend
+      - auth
+      - journal
+      - analytics
+      - mt5-bridge
+      - strategies
+      - backtester
+      - execution
+      - audit
+
+  frontend:
+    build:
+      context: ${FRONTEND_CONTEXT:-../../trading-bot-frontend}
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    mem_limit: 64m
+
+  auth:
+    build:
+      context: ..
+      dockerfile: services/auth/Dockerfile
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      MONGODB_URL: mongodb://mongo:27017
+      DATABASE_NAME: auth_db
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
+      FRONTEND_URL: ${FRONTEND_URL:-http://100.64.216.111:8080}
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://100.64.216.111:8080","http://192.168.2.27:8080"]}'
+      AUDIT_URL: http://audit:8000
+      AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:?set AUDIT_SERVICE_KEY (>= 32 chars)}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  journal:
+    build:
+      context: ..
+      dockerfile: services/journal/Dockerfile
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      MONGODB_URL: mongodb://mongo:27017
+      DATABASE_NAME: journal_db
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
+      INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://100.64.216.111:8080","http://192.168.2.27:8080"]}'
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  analytics:
+    build:
+      context: ..
+      dockerfile: services/analytics/Dockerfile
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
+      JOURNAL_URL: http://journal:8000
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://100.64.216.111:8080","http://192.168.2.27:8080"]}'
+    depends_on:
+      - journal
+
+  mt5-bridge:
+    build:
+      context: ..
+      dockerfile: services/mt5-bridge/Dockerfile
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      MONGODB_URL: mongodb://mongo:27017
+      DATABASE_NAME: bridge_db
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
+      INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
+      JOURNAL_URL: http://journal:8000
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://100.64.216.111:8080","http://192.168.2.27:8080"]}'
+      AUDIT_URL: http://audit:8000
+      AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:?set AUDIT_SERVICE_KEY (>= 32 chars)}
+    depends_on:
+      mongo:
+        condition: service_healthy
+      journal:
+        condition: service_started
+
+  strategies:
+    build:
+      context: ..
+      dockerfile: services/strategies/Dockerfile
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      MONGODB_URL: mongodb://mongo:27017
+      DATABASE_NAME: strategies_db
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
+      INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
+      BACKTESTER_URL: http://backtester:8007
+      AUDIT_URL: http://audit:8000
+      AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:?set AUDIT_SERVICE_KEY (>= 32 chars)}
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://100.64.216.111:8080","http://192.168.2.27:8080"]}'
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  backtester:
+    build:
+      context: ..
+      dockerfile: services/backtester/Dockerfile
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      MONGODB_URL: mongodb://mongo:27017
+      DATABASE_NAME: backtester_db
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
+      INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
+      STRATEGIES_URL: http://strategies:8000
+      MT5_BRIDGE_URL: http://mt5-bridge:8000
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://100.64.216.111:8080","http://192.168.2.27:8080"]}'
+    depends_on:
+      mongo:
+        condition: service_healthy
+      strategies:
+        condition: service_started
+
+  execution:
+    build:
+      context: ..
+      dockerfile: services/execution/Dockerfile
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      MONGODB_URL: mongodb://mongo:27017
+      DATABASE_NAME: execution_db
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
+      INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
+      STRATEGIES_URL: http://strategies:8000
+      BACKTESTER_URL: http://backtester:8007
+      JOURNAL_URL: http://journal:8000
+      MT5_BRIDGE_URL: http://mt5-bridge:8000
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://100.64.216.111:8080","http://192.168.2.27:8080"]}'
+      AUDIT_URL: http://audit:8000
+      AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:?set AUDIT_SERVICE_KEY (>= 32 chars)}
+    depends_on:
+      mongo:
+        condition: service_healthy
+      strategies:
+        condition: service_started
+      mt5-bridge:
+        condition: service_started
+
+  audit:
+    build:
+      context: ..
+      dockerfile: services/audit/Dockerfile
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      MONGODB_URL: mongodb://mongo:27017
+      DATABASE_NAME: audit_db
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
+      AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:?set AUDIT_SERVICE_KEY (>= 32 chars)}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://100.64.216.111:8080","http://192.168.2.27:8080"]}'
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  mt5:
+    image: gmag11/metatrader5_vnc:2.4
+    restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
+    shm_size: "1g"
+    mem_limit: 1536m
+    ports:
+      - "${MT5_VNC_PORT:-8085}:3000"
+    environment:
+      CUSTOM_USER: ${MT5_VNC_USER:-trader}
+      PASSWORD: ${MT5_VNC_PASSWORD:?set MT5_VNC_PASSWORD}
+      TZ: ${TZ:-America/Bogota}
+    volumes:
+      - mt5-config:/config
+      - ../services/mt5-bridge/ea/TradingJournalBridge.mq5:/config/TradingJournalBridge.mq5:ro
+
+volumes:
+  mongo-data:
+  mt5-config:

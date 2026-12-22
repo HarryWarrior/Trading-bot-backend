@@ -137,6 +137,8 @@ class HeartbeatIn(BaseModel):
     trade_mode: Literal["demo", "contest", "real"] | None = None
     margin_mode: Literal["hedging", "netting"] | None = None
     broker_timezone: str | None = Field(default=None, max_length=64)
+    order_execution_enabled: bool = True
+    allow_real_execution: bool = False
 
     def to_domain(self) -> Heartbeat:
         return Heartbeat(
@@ -148,6 +150,8 @@ class HeartbeatIn(BaseModel):
             trade_mode=self.trade_mode,
             margin_mode=self.margin_mode,
             broker_timezone=self.broker_timezone,
+            order_execution_enabled=self.order_execution_enabled,
+            allow_real_execution=self.allow_real_execution,
         )
 
 
@@ -183,9 +187,14 @@ class QuoteIn(BaseModel):
     spread_points: int = Field(default=0, ge=0)
     point: Decimal = Field(gt=0)
     contract_size: Decimal = Field(gt=0)
+    tick_size: Decimal | None = Field(default=None, gt=0)
+    tick_value: Decimal | None = Field(default=None, gt=0)
     volume_min: Decimal = Field(gt=0)
     volume_step: Decimal = Field(gt=0)
     volume_max: Decimal = Field(gt=0)
+    stops_level: int = Field(default=0, ge=0)
+    freeze_level: int = Field(default=0, ge=0)
+    market_open: bool = True
     tick_time: datetime
 
     def to_input(self) -> RawQuoteInput:
@@ -200,6 +209,11 @@ class QuoteIn(BaseModel):
             volume_step=self.volume_step,
             volume_max=self.volume_max,
             tick_time=self.tick_time,
+            tick_size=self.tick_size,
+            tick_value=self.tick_value,
+            stops_level=self.stops_level,
+            freeze_level=self.freeze_level,
+            market_open=self.market_open,
         )
 
 
@@ -336,6 +350,8 @@ class AccountOut(BaseModel):
     margin_mode: str | None = None
     broker_timezone: str | None = None
     live_armed: bool = False
+    order_execution_enabled: bool = True
+    allow_real_execution: bool = False
     last_heartbeat: datetime | None
     last_deal_at: datetime | None
     status: str
@@ -353,6 +369,8 @@ class AccountOut(BaseModel):
             margin_mode=account.margin_mode,
             broker_timezone=account.broker_timezone,
             live_armed=account.live_armed,
+            order_execution_enabled=account.order_execution_enabled,
+            allow_real_execution=account.allow_real_execution,
             last_heartbeat=account.last_heartbeat,
             last_deal_at=account.last_deal_at,
             status=status,
@@ -412,9 +430,14 @@ class QuoteOut(BaseModel):
     spread_points: int
     point: float
     contract_size: float
+    tick_size: float | None = None
+    tick_value: float | None = None
     volume_min: float
     volume_step: float
     volume_max: float
+    stops_level: int = 0
+    freeze_level: int = 0
+    market_open: bool = True
     tick_time: datetime
     received_at: datetime
 
@@ -428,12 +451,63 @@ class QuoteOut(BaseModel):
             spread_points=q.spread_points,
             point=float(q.point),
             contract_size=float(q.contract_size),
+            tick_size=_opt_float(q.tick_size),
+            tick_value=_opt_float(q.tick_value),
             volume_min=float(q.volume_min),
             volume_step=float(q.volume_step),
             volume_max=float(q.volume_max),
+            stops_level=q.stops_level,
+            freeze_level=q.freeze_level,
+            market_open=q.market_open,
             tick_time=q.tick_time,
             received_at=q.received_at,
         )
+
+
+class AccountSymbolOut(BaseModel):
+    symbol: str
+    bid: float
+    ask: float
+    spread_points: int
+    point: float
+    contract_size: float
+    tick_size: float | None
+    tick_value: float | None
+    volume_min: float
+    volume_step: float
+    volume_max: float
+    stops_level: int
+    freeze_level: int
+    market_open: bool
+    tick_time: datetime
+    trade_mode: str | None = None
+
+    @classmethod
+    def from_domain(cls, q: QuoteSnapshot, trade_mode: str | None) -> AccountSymbolOut:
+        return cls(
+            symbol=q.symbol,
+            bid=float(q.bid),
+            ask=float(q.ask),
+            spread_points=q.spread_points,
+            point=float(q.point),
+            contract_size=float(q.contract_size),
+            tick_size=_opt_float(q.tick_size),
+            tick_value=_opt_float(q.tick_value),
+            volume_min=float(q.volume_min),
+            volume_step=float(q.volume_step),
+            volume_max=float(q.volume_max),
+            stops_level=q.stops_level,
+            freeze_level=q.freeze_level,
+            market_open=q.market_open,
+            tick_time=q.tick_time,
+            trade_mode=trade_mode,
+        )
+
+
+class AccountSymbolsOut(BaseModel):
+    account_ref: str
+    trade_mode: str | None
+    items: list[AccountSymbolOut]
 
 
 class OpenPositionOut(BaseModel):

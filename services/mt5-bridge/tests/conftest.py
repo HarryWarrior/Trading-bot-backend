@@ -196,7 +196,11 @@ class FakeMarketRepository:
         return items
 
     async def list_positions(
-        self, user_id: str, *, account_ref: str | None = None
+        self,
+        user_id: str,
+        *,
+        account_ref: str | None = None,
+        magic: int | None = None,
     ) -> list[OpenPositionSnapshot]:
         out: list[OpenPositionSnapshot] = []
         for (uid, ref), pos_list in self.positions.items():
@@ -204,7 +208,10 @@ class FakeMarketRepository:
                 continue
             if account_ref is not None and ref != account_ref:
                 continue
-            out.extend(pos_list)
+            for p in pos_list:
+                if magic is not None and p.magic != magic:
+                    continue
+                out.append(p)
         out.sort(key=lambda p: p.ticket)
         return out
 

@@ -22,9 +22,14 @@
       "spread_points": 12,
       "point": "0.00001",
       "contract_size": "100000",
+      "tick_size": "0.00001",
+      "tick_value": "1.00",
       "volume_min": "0.01",
       "volume_step": "0.01",
       "volume_max": "100.00",
+      "stops_level": 0,
+      "freeze_level": 0,
+      "market_open": true,
       "tick_time": "2026-03-02T12:01:05Z"
     }
   ]

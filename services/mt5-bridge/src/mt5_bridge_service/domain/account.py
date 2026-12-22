@@ -36,6 +36,8 @@ class Heartbeat:
     trade_mode: str | None = None
     margin_mode: str | None = None
     broker_timezone: str | None = None
+    order_execution_enabled: bool = True
+    allow_real_execution: bool = False
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,8 @@ class BrokerAccount:
     margin_mode: str | None = None
     broker_timezone: str | None = None
     live_armed: bool = False
+    order_execution_enabled: bool = True
+    allow_real_execution: bool = False
 
     def __post_init__(self) -> None:
         for name in ("last_heartbeat", "last_deal_at"):
@@ -100,4 +104,6 @@ class BrokerAccount:
             trade_mode=trade_mode,
             margin_mode=margin_mode,
             broker_timezone=broker_timezone,
+            order_execution_enabled=heartbeat.order_execution_enabled,
+            allow_real_execution=heartbeat.allow_real_execution,
         )
