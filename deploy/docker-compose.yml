@@ -51,7 +51,7 @@ services:
       DATABASE_NAME: auth_db
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
       AUDIT_URL: http://audit:8000
       AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:-}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -73,7 +73,7 @@ services:
       DATABASE_NAME: journal_db
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
       INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
     depends_on:
       mongo:
         condition: service_healthy
@@ -86,7 +86,7 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-local}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
       JOURNAL_URL: http://journal:8000
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
     depends_on:
       - journal
 
@@ -101,7 +101,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
       INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
       JOURNAL_URL: http://journal:8000
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
       AUDIT_URL: http://audit:8000
       AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:-}
     depends_on:
@@ -120,7 +120,10 @@ services:
       DATABASE_NAME: strategies_db
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
       INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      BACKTESTER_URL: http://backtester:8007
+      AUDIT_URL: http://audit:8000
+      AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:-}
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
     depends_on:
       mongo:
         condition: service_healthy
@@ -137,7 +140,7 @@ services:
       INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
       STRATEGIES_URL: http://strategies:8000
       MT5_BRIDGE_URL: http://mt5-bridge:8000
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
     depends_on:
       mongo:
         condition: service_healthy
@@ -155,8 +158,10 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
       INGEST_SERVICE_KEY: ${INGEST_SERVICE_KEY:?set INGEST_SERVICE_KEY (>= 32 chars)}
       STRATEGIES_URL: http://strategies:8000
+      BACKTESTER_URL: http://backtester:8007
+      JOURNAL_URL: http://journal:8000
       MT5_BRIDGE_URL: http://mt5-bridge:8000
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
       AUDIT_URL: http://audit:8000
       AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:-}
     depends_on:
@@ -178,7 +183,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY (>= 32 chars)}
       AUDIT_SERVICE_KEY: ${AUDIT_SERVICE_KEY:?set AUDIT_SERVICE_KEY (>= 32 chars)}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
     depends_on:
       mongo:
         condition: service_healthy

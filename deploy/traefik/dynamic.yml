@@ -1,6 +1,6 @@
 # Traefik file provider: one gateway on :8000, routing /api/v1/<service> to each service.
-# Service containers listen on port 8000 (see services/*/Dockerfile); mt5 runs on the Windows
-# host (port 8004) because it needs the open MetaTrader 5 terminal.
+# Service containers listen on port 8000 (except backtester:8007 and execution:8008);
+# mt5 runs on the Windows host (port 8004) because it needs the open MetaTrader 5 terminal.
 http:
   routers:
     auth:
@@ -23,6 +23,7 @@ http:
       rule: PathPrefix(`/api/v1/mt5-bridge`)
       service: mt5-bridge
       entryPoints: [web]
+      priority: 100
     strategies:
       rule: PathPrefix(`/api/v1/strategies`)
       service: strategies
@@ -68,11 +69,11 @@ http:
     backtester:
       loadBalancer:
         servers:
-          - url: http://backtester:8000
+          - url: http://backtester:8007
     execution:
       loadBalancer:
         servers:
-          - url: http://execution:8000
+          - url: http://execution:8008
     audit:
       loadBalancer:
         servers:
