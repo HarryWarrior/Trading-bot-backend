@@ -91,6 +91,10 @@ class StrategyOut(BaseModel):
     description: str | None
     active_version: int
     active_version_id: str | None = None
+    is_favorite: bool = False
+    is_locked: bool = False
+    locked_at: datetime | None = None
+    locked_reason: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -105,9 +109,22 @@ class StrategyOut(BaseModel):
             description=strategy.description,
             active_version=strategy.active_version,
             active_version_id=strategy.active_version_id,
+            is_favorite=strategy.is_favorite,
+            is_locked=strategy.is_locked,
+            locked_at=strategy.locked_at,
+            locked_reason=strategy.locked_reason,
             created_at=strategy.created_at,
             updated_at=strategy.updated_at,
         )
+
+
+class SetStrategyFavoriteIn(BaseModel):
+    is_favorite: bool
+
+
+class SetStrategyLockIn(BaseModel):
+    is_locked: bool
+    reason: str | None = Field(default=None, max_length=240)
 
 
 class StrategyVersionOut(BaseModel):

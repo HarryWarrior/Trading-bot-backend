@@ -28,6 +28,8 @@ from strategies_service.adapters.inbound.http.schemas import (
     OrderIntentOut,
     PromotionReadinessIn,
     PromotionReadinessOut,
+    SetStrategyFavoriteIn,
+    SetStrategyLockIn,
     StarterBlueprintOut,
     StrategyConfigExportOut,
     StrategyCreatedOut,
@@ -139,10 +141,17 @@ async def create_strategy(
 @router.get("/", include_in_schema=False)
 async def list_strategies(
     params: PageParams = Depends(page_params),
+    favorites_only: bool = Query(default=False),
+    locked_only: bool = Query(default=False),
     user: CurrentUser = Depends(get_current_user),
     container: Container = Depends(get_container),
 ) -> SuccessResponse[Page[StrategyOut]]:
-    items, total = await container.list_strategies.execute(user.id, params)
+    items, total = await container.list_strategies.execute(
+        user.id,
+        params,
+        favorites_only=favorites_only,
+        locked_only=locked_only,
+    )
     page = Page[StrategyOut](
         items=[StrategyOut.from_domain(s) for s in items],
         pagination=build_pagination(params.page, params.page_size, total),
@@ -238,6 +247,40 @@ async def get_strategy(
         versions=[StrategyVersionOut.from_domain(v) for v in versions],
     )
     return ok(out, container.settings.version)
+
+
+@router.patch("/{strategy_id}/favorite", response_model=SuccessResponse[StrategyOut])
+async def set_strategy_favorite(
+    strategy_id: str,
+    body: SetStrategyFavoriteIn,
+    user: CurrentUser = Depends(get_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[StrategyOut]:
+    updated = await container.set_strategy_favorite.execute(
+        user.id,
+        strategy_id,
+        is_favorite=body.is_favorite,
+    )
+    return ok(
+        StrategyOut.from_domain(updated), container.settings.version, "Strategy favorite updated"
+    )
+
+
+@router.patch("/{strategy_id}/lock", response_model=SuccessResponse[StrategyOut])
+async def set_strategy_lock(
+    strategy_id: str,
+    body: SetStrategyLockIn,
+    user: CurrentUser = Depends(get_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[StrategyOut]:
+    updated = await container.set_strategy_lock.execute(
+        user.id,
+        strategy_id,
+        is_locked=body.is_locked,
+        reason=body.reason,
+    )
+    msg = "Strategy approved and locked" if updated.is_locked else "Strategy unlocked"
+    return ok(StrategyOut.from_domain(updated), container.settings.version, msg)
 
 
 @router.post("/{strategy_id}/versions", status_code=status.HTTP_201_CREATED)

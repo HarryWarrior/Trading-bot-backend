@@ -154,3 +154,7 @@ class UserStrategy:
     kind: Literal["template", "custom_dsl"] = "template"
     blueprint_key: str | None = None
     active_version_id: str | None = None
+    is_favorite: bool = False
+    is_locked: bool = False
+    locked_at: datetime | None = None
+    locked_reason: str | None = None

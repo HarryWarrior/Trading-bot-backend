@@ -42,6 +42,11 @@ class DuplicateStrategyName(DomainError):
     http_status = 409
 
 
+class StrategyLocked(DomainError):
+    code = "STRATEGY_LOCKED"
+    http_status = 409
+
+
 class StrategyNotFound(DomainError):
     code = "NOT_FOUND"
     http_status = 404

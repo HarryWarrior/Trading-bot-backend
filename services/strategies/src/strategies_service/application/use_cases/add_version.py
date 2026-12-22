@@ -9,7 +9,7 @@ from strategies_service.application.ports.ids import IdGenerator
 from strategies_service.application.ports.strategy_repository import StrategyRepository
 from strategies_service.domain.catalog import validate_template_params
 from strategies_service.domain.dsl import StrategyAstValidator
-from strategies_service.domain.errors import InvalidDslDefinition, StrategyNotFound
+from strategies_service.domain.errors import InvalidDslDefinition, StrategyLocked, StrategyNotFound
 from strategies_service.domain.models import StrategyVersion
 from trading_shared.audit import AuditEventDraft, AuditRecorder, NoOpAuditRecorder
 
@@ -43,6 +43,11 @@ class AddStrategyVersion:
         strategy = await self._repository.get_strategy(user_id, strategy_id)
         if strategy is None:
             raise StrategyNotFound(f"Strategy {strategy_id} not found")
+        if strategy.is_locked:
+            raise StrategyLocked(
+                "Strategy is approved and locked against modifications. "
+                "Unlock it or export/clone a new strategy to edit."
+            )
 
         clean_risk = dict(risk_config) if risk_config is not None else None
         clean_guards = dict(execution_guards) if execution_guards is not None else None

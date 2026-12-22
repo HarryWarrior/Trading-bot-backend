@@ -29,6 +29,10 @@ from strategies_service.application.use_cases.get_builder_catalog import GetBuil
 from strategies_service.application.use_cases.get_strategy import GetStrategy
 from strategies_service.application.use_cases.list_catalog import ListCatalog
 from strategies_service.application.use_cases.list_strategies import ListStrategies
+from strategies_service.application.use_cases.update_strategy_flags import (
+    SetStrategyFavorite,
+    SetStrategyLock,
+)
 from strategies_service.application.use_cases.validate_dsl import ValidateDsl
 from strategies_service.settings import StrategiesSettings
 from trading_shared.audit import AuditRecorder, build_audit_recorder
@@ -50,6 +54,8 @@ class Container:
     evaluate_version: EvaluateVersion
     check_promotion_readiness: CheckPromotionReadiness
     export_strategy_version: ExportStrategyVersion
+    set_strategy_favorite: SetStrategyFavorite
+    set_strategy_lock: SetStrategyLock
 
     async def create_indexes(self) -> None:
         create = getattr(self.repository, "create_indexes", None)
@@ -98,4 +104,6 @@ def build_container(
         evaluate_version=EvaluateVersion(repository),
         check_promotion_readiness=CheckPromotionReadiness(repository, backtester, audit=recorder),
         export_strategy_version=ExportStrategyVersion(repository, clock, audit=recorder),
+        set_strategy_favorite=SetStrategyFavorite(repository, clock, audit=recorder),
+        set_strategy_lock=SetStrategyLock(repository, clock, audit=recorder),
     )
