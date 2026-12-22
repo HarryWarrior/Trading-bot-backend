@@ -42,8 +42,9 @@ single terminal open (see `services/mt5/README.md`). Link and sync are admin-onl
   routing `/api/v1/*` (including `/api/v1/execution` WebSockets) to all 8 private backend services.
 - **`MT5_VNC_PORT` (default `8085`)**: MetaTrader 5 running on Wine with a KasmVNC/noVNC web desktop
   (`gmag11/metatrader5_vnc:2.4`). Inside the Docker network, attach `TradingJournalBridge.mq5`
-  (mounted read-only at `/config/TradingJournalBridge.mq5`) with `ApiUrl=http://traefik:8000` and
-  whitelist `http://traefik:8000` in **Tools > Options > Expert Advisors**.
+  (mounted read-only at `/config/TradingJournalBridge.mq5`) with `ApiUrl=http://api.trading.local:8000` and
+  whitelist `http://api.trading.local:8000` in **Tools > Options > Expert Advisors** (MT5 requires a
+  dotted hostname for `Allow WebRequest`).
 
 MongoDB 7 (`--wiredTigerCacheSizeGB 0.25`) and all backend microservices stay private on the Docker
 network with explicit `mem_limit` caps suited for low-RAM homelabs or VPS hosts.

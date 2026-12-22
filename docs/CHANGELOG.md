@@ -7,7 +7,7 @@
   - Added strategy favorites toggle (`is_favorite`) and approval lock (`is_locked`, returning `409` on modifications) with unit tests (`tests/unit/test_strategy_favorites_and_lock.py`).
 - `deploy`:
   - Fixed Traefik upstream ports (`backtester:8007`, `execution:8008`) and `mt5-bridge` routing priority in `deploy/traefik/dynamic.yml`, parameterized `CORS_ORIGINS`, and added missing `BACKTESTER_URL`/`JOURNAL_URL`/`AUDIT_*` wiring in `deploy/docker-compose.yml`.
-  - Added single-port production stack (`deploy/docker-compose.prod.yml`, `deploy/traefik/dynamic-prod.yml`, `deploy/.env.prod.example`, root `.dockerignore`) bundling MongoDB 7, Traefik, the static Nuxt Nginx frontend, all 8 backend microservices, and containerized MetaTrader 5 under Wine/KasmVNC (`gmag11/metatrader5_vnc:2.4`).
+  - Added single-port production stack (`deploy/docker-compose.prod.yml`, `deploy/traefik/dynamic-prod.yml`, `deploy/.env.prod.example`, root `.dockerignore`) bundling MongoDB 7, Traefik (with `api.trading.local` network alias for MT5 `WebRequest`), the static Nuxt Nginx frontend, all 8 backend microservices, and containerized MetaTrader 5 under Wine/KasmVNC (`gmag11/metatrader5_vnc:2.4`).
 
 ### Added (Spec 018)
 - `services/journal`:

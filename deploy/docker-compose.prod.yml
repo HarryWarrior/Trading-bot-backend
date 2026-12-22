@@ -1,6 +1,6 @@
 # Single-port production stack for homelab/VPS (no Windows host required):
 #   - Traefik gateway on :8080 (routes / to static Nuxt Nginx frontend and /api/v1/* to services)
-#   - MetaTrader 5 under Wine + KasmVNC/noVNC web UI on :8085 (talks to http://traefik:8000 internally)
+#   - MetaTrader 5 under Wine + KasmVNC/noVNC web UI on :8085 (talks to http://api.trading.local:8000 internally)
 #   - MongoDB 7 and all 8 Python backend microservices stay private on the Docker network.
 #
 # Copy deploy/.env.prod.example to .env and fill strong secrets before starting.
@@ -28,6 +28,10 @@ services:
     mem_limit: 128m
     ports:
       - "${TRADING_PORT:-8080}:8000"
+    networks:
+      default:
+        aliases:
+          - api.trading.local
     volumes:
       - ./traefik/dynamic-prod.yml:/etc/traefik/dynamic.yml:ro
     depends_on:
