@@ -9,8 +9,11 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, Field
 
 from backtester_service.domain.models import (
+    BacktestBatch,
+    BacktestBatchAggregate,
     BacktestRun,
     Bar,
+    BatchSymbolItem,
     BenchmarkConfig,
     BenchmarkCurvePoint,
     BenchmarkSuite,
@@ -21,6 +24,7 @@ from backtester_service.domain.models import (
     DataIntegrityReport,
     EquityPoint,
     ExecutionGuards,
+    NormalizedEquitySeries,
     PeriodMetrics,
     PeriodStabilityReport,
     RandomMonteCarloBenchmark,
@@ -950,3 +954,196 @@ class RigorRunOut(BaseModel):
 
 class RigorRunEnvelope(BaseModel):
     run: RigorRunOut | None = None
+
+
+class CreateBacktestBatchIn(BaseModel):
+    strategy_id: str = Field(min_length=1, max_length=128)
+    strategy_version_id: str | None = Field(default=None, max_length=128)
+    symbols: list[str] = Field(min_length=1, max_length=20)
+    timeframe: str = Field(min_length=2, max_length=16)
+    initial_balance: Decimal = Field(gt=0)
+    spread_points: int = Field(default=12, ge=0, le=5000)
+    commission_per_lot: Decimal = Field(default=Decimal("7.00"), ge=0)
+    slippage_points: int = Field(default=2, ge=0, le=1000)
+    start_date: AwareDatetime | None = None
+    end_date: AwareDatetime | None = None
+    run_sync: bool = False
+    risk_config: RiskConfigSchema | None = None
+    execution_guards: ExecutionGuardsSchema | None = None
+    validation_config: ValidationConfigSchema | None = None
+    per_symbol_specs: dict[str, SymbolSpecOverrideSchema] | None = None
+    params_override: dict[str, Any] | None = None
+
+
+class BatchSymbolItemOut(BaseModel):
+    symbol: str
+    run_id: str
+    asset_class: str
+    spec_source: Literal["override", "default"]
+    status: str
+    error_message: str | None = None
+    net_profit: float | None = None
+    return_pct: float | None = None
+    profit_factor: float | None = None
+    sharpe_ratio: float | None = None
+    max_drawdown_pct: float | None = None
+    win_rate_pct: float | None = None
+    expectancy_r: float | None = None
+    total_trades: int = 0
+    passed: bool = False
+
+    @classmethod
+    def from_domain(cls, item: BatchSymbolItem) -> BatchSymbolItemOut:
+        return cls(
+            symbol=item.symbol,
+            run_id=item.run_id,
+            asset_class=item.asset_class.value,
+            spec_source=item.spec_source,
+            status=item.status.value,
+            error_message=item.error_message,
+            net_profit=_f_opt(item.net_profit),
+            return_pct=_f_opt(item.return_pct),
+            profit_factor=_f_opt(item.profit_factor),
+            sharpe_ratio=_f_opt(item.sharpe_ratio),
+            max_drawdown_pct=_f_opt(item.max_drawdown_pct),
+            win_rate_pct=_f_opt(item.win_rate_pct),
+            expectancy_r=_f_opt(item.expectancy_r),
+            total_trades=item.total_trades,
+            passed=item.passed,
+        )
+
+
+class NormalizedPointOut(BaseModel):
+    time: datetime
+    return_pct: float
+
+
+class NormalizedEquitySeriesOut(BaseModel):
+    symbol: str
+    points: list[NormalizedPointOut]
+
+    @classmethod
+    def from_domain(cls, series: NormalizedEquitySeries) -> NormalizedEquitySeriesOut:
+        return cls(
+            symbol=series.symbol,
+            points=[
+                NormalizedPointOut(time=ts, return_pct=float(val)) for ts, val in series.points
+            ],
+        )
+
+
+class BacktestBatchAggregateOut(BaseModel):
+    total_symbols: int
+    completed_symbols: int
+    failed_symbols: int
+    passed_symbols: int
+    pass_rate_pct: float
+    median_profit_factor: float | None = None
+    mean_expectancy_r: float | None = None
+    mean_return_pct: float | None = None
+    worst_max_drawdown_pct: float | None = None
+    best_symbol: str | None = None
+    worst_symbol: str | None = None
+    symbol_curves: list[NormalizedEquitySeriesOut] = Field(default_factory=list)
+    composite_curve: list[NormalizedPointOut] = Field(default_factory=list)
+
+    @classmethod
+    def from_domain(cls, agg: BacktestBatchAggregate) -> BacktestBatchAggregateOut:
+        return cls(
+            total_symbols=agg.total_symbols,
+            completed_symbols=agg.completed_symbols,
+            failed_symbols=agg.failed_symbols,
+            passed_symbols=agg.passed_symbols,
+            pass_rate_pct=float(agg.pass_rate_pct),
+            median_profit_factor=_f_opt(agg.median_profit_factor),
+            mean_expectancy_r=_f_opt(agg.mean_expectancy_r),
+            mean_return_pct=_f_opt(agg.mean_return_pct),
+            worst_max_drawdown_pct=_f_opt(agg.worst_max_drawdown_pct),
+            best_symbol=agg.best_symbol,
+            worst_symbol=agg.worst_symbol,
+            symbol_curves=[NormalizedEquitySeriesOut.from_domain(s) for s in agg.symbol_curves],
+            composite_curve=[
+                NormalizedPointOut(time=ts, return_pct=float(val))
+                for ts, val in agg.composite_curve
+            ],
+        )
+
+
+class BacktestBatchSummaryOut(BaseModel):
+    id: str
+    strategy_id: str
+    strategy_version_id: str
+    strategy_name: str
+    timeframe: str
+    symbols: list[str]
+    initial_balance: float
+    status: str
+    total_symbols: int
+    completed_symbols: int
+    failed_symbols: int
+    passed_symbols: int
+    pass_rate_pct: float
+    mean_return_pct: float | None = None
+    median_profit_factor: float | None = None
+    best_symbol: str | None = None
+    is_favorite: bool = False
+    created_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    start_date: datetime | None = None
+    end_date: datetime | None = None
+
+    @classmethod
+    def from_domain(cls, batch: BacktestBatch) -> BacktestBatchSummaryOut:
+        completed = sum(1 for it in batch.items if it.status.value == "completed")
+        failed = sum(1 for it in batch.items if it.status.value == "failed")
+        passed = sum(1 for it in batch.items if it.passed)
+        agg = batch.aggregate
+        return cls(
+            id=batch.id,
+            strategy_id=batch.strategy_id,
+            strategy_version_id=batch.strategy_version_id,
+            strategy_name=batch.strategy_name,
+            timeframe=batch.timeframe,
+            symbols=list(batch.symbols),
+            initial_balance=float(batch.initial_balance),
+            status=batch.status.value,
+            total_symbols=len(batch.symbols),
+            completed_symbols=agg.completed_symbols if agg is not None else completed,
+            failed_symbols=agg.failed_symbols if agg is not None else failed,
+            passed_symbols=agg.passed_symbols if agg is not None else passed,
+            pass_rate_pct=float(agg.pass_rate_pct) if agg is not None else 0.0,
+            mean_return_pct=_f_opt(agg.mean_return_pct) if agg is not None else None,
+            median_profit_factor=_f_opt(agg.median_profit_factor) if agg is not None else None,
+            best_symbol=agg.best_symbol if agg is not None else None,
+            is_favorite=batch.is_favorite,
+            created_at=batch.created_at,
+            started_at=batch.started_at,
+            completed_at=batch.completed_at,
+            start_date=batch.start_date,
+            end_date=batch.end_date,
+        )
+
+
+class BacktestBatchDetailOut(BacktestBatchSummaryOut):
+    items: list[BatchSymbolItemOut] = Field(default_factory=list)
+    aggregate: BacktestBatchAggregateOut | None = None
+    error_message: str | None = None
+
+    @classmethod
+    def from_domain(cls, batch: BacktestBatch) -> BacktestBatchDetailOut:
+        summary = BacktestBatchSummaryOut.from_domain(batch)
+        return cls(
+            **summary.model_dump(),
+            items=[BatchSymbolItemOut.from_domain(it) for it in batch.items],
+            aggregate=(
+                None
+                if batch.aggregate is None
+                else BacktestBatchAggregateOut.from_domain(batch.aggregate)
+            ),
+            error_message=batch.error_message,
+        )
+
+
+class BatchEnvelope(BaseModel):
+    batch: BacktestBatchDetailOut

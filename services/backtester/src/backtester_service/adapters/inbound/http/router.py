@@ -11,10 +11,14 @@ from fastapi.responses import JSONResponse
 
 from backtester_service.adapters.inbound.http.dependencies import get_container
 from backtester_service.adapters.inbound.http.schemas import (
+    BacktestBatchDetailOut,
+    BacktestBatchSummaryOut,
     BacktestRunDetailOut,
     BacktestRunSummaryOut,
+    BatchEnvelope,
     CandleSymbolOut,
     CandleSyncStatusOut,
+    CreateBacktestBatchIn,
     CreateBacktestRunIn,
     ImportCandlesIn,
     ImportCandlesOut,
@@ -316,3 +320,100 @@ async def get_trade_context(
         bars_after=bars_after,
     )
     return ok(TradeChartContextOut.from_domain(ctx), container.settings.version)
+
+
+@router.post("/batches", status_code=202)
+async def create_backtest_batch(
+    body: CreateBacktestBatchIn,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[BatchEnvelope]:
+    per_symbol_specs = (
+        {sym: spec.to_domain() for sym, spec in body.per_symbol_specs.items()}
+        if body.per_symbol_specs
+        else None
+    )
+    batch = await container.create_batch.execute(
+        user_id=user.id,
+        strategy_id=body.strategy_id,
+        version_id=body.strategy_version_id,
+        symbols=body.symbols,
+        timeframe=body.timeframe,
+        initial_balance=body.initial_balance,
+        spread_points=body.spread_points,
+        commission_per_lot=body.commission_per_lot,
+        slippage_points=body.slippage_points,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        risk_config=None if body.risk_config is None else body.risk_config.to_domain(),
+        execution_guards=(
+            None if body.execution_guards is None else body.execution_guards.to_domain()
+        ),
+        validation_config=(
+            None if body.validation_config is None else body.validation_config.to_domain()
+        ),
+        per_symbol_specs=per_symbol_specs,
+        params_override=body.params_override,
+    )
+    if body.run_sync:
+        executed = await container.execute_batch.execute(user.id, batch.id)
+        if executed is not None:
+            batch = executed
+        response.status_code = 201
+    else:
+        background_tasks.add_task(container.execute_batch.execute, user.id, batch.id)
+    return ok(
+        BatchEnvelope(batch=BacktestBatchDetailOut.from_domain(batch)),
+        container.settings.version,
+        "Multi-market backtest queued" if not body.run_sync else "Multi-market backtest completed",
+    )
+
+
+@router.get("/batches")
+async def list_batches(
+    params: PageParams = Depends(page_params),
+    strategy_id: str | None = Query(default=None),
+    favorites_only: bool = Query(default=False),
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[Page[BacktestBatchSummaryOut]]:
+    batches = await container.list_batches.execute(
+        user.id,
+        strategy_id=strategy_id,
+        favorites_only=favorites_only,
+    )
+    paged, total = _paginate(batches, params)
+    page = Page[BacktestBatchSummaryOut](
+        items=[BacktestBatchSummaryOut.from_domain(b) for b in paged],
+        pagination=build_pagination(params.page, params.page_size, total),
+    )
+    return ok(page, container.settings.version)
+
+
+@router.get("/batches/{batch_id}")
+async def get_batch(
+    batch_id: str,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[BatchEnvelope]:
+    batch = await container.get_batch.execute(user.id, batch_id)
+    return ok(
+        BatchEnvelope(batch=BacktestBatchDetailOut.from_domain(batch)),
+        container.settings.version,
+    )
+
+
+@router.patch("/batches/{batch_id}/favorite")
+async def set_batch_favorite(
+    batch_id: str,
+    body: SetRunFavoriteIn,
+    user: CurrentUser = Depends(_current_user),
+    container: Container = Depends(get_container),
+) -> SuccessResponse[BatchEnvelope]:
+    batch = await container.set_batch_favorite.execute(user.id, batch_id, body.is_favorite)
+    return ok(
+        BatchEnvelope(batch=BacktestBatchDetailOut.from_domain(batch)),
+        container.settings.version,
+    )

@@ -1,7 +1,13 @@
 from datetime import datetime
 from typing import Protocol
 
-from backtester_service.domain.models import BacktestRun, Bar, RunAnalysisBundle, SimulatedTrade
+from backtester_service.domain.models import (
+    BacktestBatch,
+    BacktestRun,
+    Bar,
+    RunAnalysisBundle,
+    SimulatedTrade,
+)
 
 
 class BacktestRepository(Protocol):
@@ -80,3 +86,23 @@ class BacktestBenchmarkRepository(Protocol):
     ) -> None: ...
 
     async def get_benchmarks(self, user_id: str, run_id: str) -> RunAnalysisBundle | None: ...
+
+
+class BacktestBatchRepository(Protocol):
+    async def create_batch(self, batch: BacktestBatch) -> None: ...
+
+    async def get_batch(self, user_id: str, batch_id: str) -> BacktestBatch | None: ...
+
+    async def list_batches(
+        self,
+        user_id: str,
+        *,
+        strategy_id: str | None = None,
+        favorites_only: bool = False,
+    ) -> list[BacktestBatch]: ...
+
+    async def update_batch(self, batch: BacktestBatch) -> None: ...
+
+    async def set_favorite(
+        self, user_id: str, batch_id: str, is_favorite: bool
+    ) -> BacktestBatch | None: ...

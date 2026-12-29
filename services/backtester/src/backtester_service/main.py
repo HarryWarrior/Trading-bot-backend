@@ -15,6 +15,7 @@ from backtester_service.application.ports.gateways import (
     StrategyGateway,
 )
 from backtester_service.application.ports.repositories import (
+    BacktestBatchRepository,
     BacktestBenchmarkRepository,
     BacktestRepository,
     BacktestTradeRepository,
@@ -34,6 +35,7 @@ def create_app(
     candles: CandleRepository | None = None,
     trades_repo: BacktestTradeRepository | None = None,
     benchmarks_repo: BacktestBenchmarkRepository | None = None,
+    batches_repo: BacktestBatchRepository | None = None,
     strategies: StrategyGateway | None = None,
     market_source: MarketDataSource | None = None,
     clock: Clock | None = None,
@@ -47,6 +49,7 @@ def create_app(
         candles=candles,
         trades_repo=trades_repo,
         benchmarks_repo=benchmarks_repo,
+        batches_repo=batches_repo,
         strategies=strategies,
         market_source=market_source,
         clock=clock,

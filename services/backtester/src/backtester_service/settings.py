@@ -20,6 +20,7 @@ class BacktesterSettings(BaseServiceSettings):
     strategies_url: str = "http://localhost:8006"
     mt5_bridge_url: str = "http://localhost:8005"
     http_timeout_seconds: float = Field(default=15.0, gt=0)
+    batch_max_concurrency: int = Field(default=2, ge=1, le=4)
     cors_origins: list[str] = ["http://localhost:3000"]
 
     @field_validator("jwt_secret_key")

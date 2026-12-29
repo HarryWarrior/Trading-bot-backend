@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from backtester_service.domain.models import (
+    BacktestBatch,
     BacktestRun,
     Bar,
     RunAnalysisBundle,
@@ -188,3 +189,47 @@ class InMemoryBacktestBenchmarkRepository:
 
     async def get_benchmarks(self, user_id: str, run_id: str) -> RunAnalysisBundle | None:
         return self.bundles.get((user_id, run_id))
+
+
+class InMemoryBacktestBatchRepository:
+    def __init__(self) -> None:
+        self.batches: dict[str, BacktestBatch] = {}
+
+    async def create_batch(self, batch: BacktestBatch) -> None:
+        self.batches[batch.id] = batch
+
+    async def get_batch(self, user_id: str, batch_id: str) -> BacktestBatch | None:
+        batch = self.batches.get(batch_id)
+        return batch if batch is not None and batch.user_id == user_id else None
+
+    async def list_batches(
+        self,
+        user_id: str,
+        *,
+        strategy_id: str | None = None,
+        favorites_only: bool = False,
+    ) -> list[BacktestBatch]:
+        mine = [
+            b
+            for b in self.batches.values()
+            if b.user_id == user_id
+            and (strategy_id is None or b.strategy_id == strategy_id)
+            and (not favorites_only or b.is_favorite)
+        ]
+        mine.sort(key=lambda b: (b.created_at, b.id), reverse=True)
+        return mine
+
+    async def update_batch(self, batch: BacktestBatch) -> None:
+        existing = self.batches.get(batch.id)
+        if existing is not None and existing.user_id == batch.user_id:
+            self.batches[batch.id] = batch
+
+    async def set_favorite(
+        self, user_id: str, batch_id: str, is_favorite: bool
+    ) -> BacktestBatch | None:
+        batch = await self.get_batch(user_id, batch_id)
+        if batch is None:
+            return None
+        updated = replace(batch, is_favorite=is_favorite, updated_at=datetime.now(UTC))
+        self.batches[batch.id] = updated
+        return updated
