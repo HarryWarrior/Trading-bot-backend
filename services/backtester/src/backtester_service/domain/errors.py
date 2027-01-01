@@ -52,3 +52,12 @@ class BacktestTradeNotFound(DomainError):
         super().__init__(f"Trade #{trade_number} not found in backtest run {run_id}")
         self.run_id = run_id
         self.trade_number = trade_number
+
+
+class BacktestBatchNotFound(DomainError):
+    code = "BACKTEST_BATCH_NOT_FOUND"
+    http_status = 404
+
+    def __init__(self, batch_id: str) -> None:
+        super().__init__(f"Backtest batch {batch_id} not found")
+        self.batch_id = batch_id

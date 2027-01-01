@@ -141,6 +141,7 @@ class RunBacktest:
         validation_config: ValidationConfig | None = None,
         symbol_spec: SymbolSpecOverride | None = None,
         params_override: dict[str, Any] | None = None,
+        batch_id: str | None = None,
     ) -> BacktestRun:
         clean_symbol = symbol.strip().upper()
         clean_tf = timeframe.strip().upper()
@@ -210,6 +211,7 @@ class RunBacktest:
                 validation_config.validation_mode if validation_config is not None else "single"
             ),
             warnings=warnings,
+            batch_id=batch_id,
         )
         await self._runs.create_run(run)
         return run

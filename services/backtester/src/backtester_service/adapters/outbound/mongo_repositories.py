@@ -11,8 +11,13 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument, UpdateOne
 
 from backtester_service.domain.models import (
+    AssetClass,
+    BacktestBatch,
+    BacktestBatchAggregate,
     BacktestRun,
     Bar,
+    BatchStatus,
+    BatchSymbolItem,
     BenchmarkConfig,
     BenchmarkCurvePoint,
     BenchmarkSuite,
@@ -23,6 +28,7 @@ from backtester_service.domain.models import (
     DataIntegrityReport,
     EquityPoint,
     ExecutionGuards,
+    NormalizedEquitySeries,
     PeriodMetrics,
     PeriodStabilityReport,
     RandomMonteCarloBenchmark,
@@ -396,6 +402,11 @@ class MongoBacktestRepository:
                     ],
                     name="user_favorite_created_idx",
                 ),
+                IndexModel(
+                    [("user_id", ASCENDING), ("batch_id", ASCENDING)],
+                    name="user_batch_idx",
+                    sparse=True,
+                ),
             ],
         )
 
@@ -555,6 +566,7 @@ class MongoBacktestRepository:
             "is_metrics": _metrics_to_doc(run.is_metrics),
             "oos_metrics": _metrics_to_doc(run.oos_metrics),
             "is_favorite": run.is_favorite,
+            "batch_id": run.batch_id,
         }
 
     @staticmethod
@@ -621,6 +633,7 @@ class MongoBacktestRepository:
             is_metrics=_metrics_from_doc(doc.get("is_metrics")),
             oos_metrics=_metrics_from_doc(doc.get("oos_metrics")),
             is_favorite=bool(doc.get("is_favorite", False)),
+            batch_id=doc.get("batch_id"),
         )
 
 
@@ -1068,3 +1081,225 @@ class MongoCandleRepository:
                 )
             )
         return rows
+
+
+class MongoBacktestBatchRepository:
+    def __init__(self, db: AsyncIOMotorDatabase) -> None:
+        self._col = db["backtest_batches"]
+
+    async def create_indexes(self) -> None:
+        await ensure_indexes(
+            self._col,
+            [
+                IndexModel(
+                    [("user_id", ASCENDING), ("created_at", DESCENDING)],
+                    name="batch_user_created_idx",
+                ),
+                IndexModel(
+                    [
+                        ("user_id", ASCENDING),
+                        ("strategy_id", ASCENDING),
+                        ("created_at", DESCENDING),
+                    ],
+                    name="batch_user_strategy_created_idx",
+                ),
+                IndexModel(
+                    [
+                        ("user_id", ASCENDING),
+                        ("is_favorite", ASCENDING),
+                        ("created_at", DESCENDING),
+                    ],
+                    name="batch_user_favorite_created_idx",
+                ),
+            ],
+        )
+
+    async def create_batch(self, batch: BacktestBatch) -> None:
+        await self._col.insert_one(self._to_doc(batch))
+
+    async def get_batch(self, user_id: str, batch_id: str) -> BacktestBatch | None:
+        doc = await self._col.find_one({"_id": batch_id, "user_id": user_id})
+        return None if doc is None else self._to_domain(doc)
+
+    async def list_batches(
+        self,
+        user_id: str,
+        *,
+        strategy_id: str | None = None,
+        favorites_only: bool = False,
+    ) -> list[BacktestBatch]:
+        query: dict[str, Any] = {"user_id": user_id}
+        if strategy_id is not None:
+            query["strategy_id"] = strategy_id
+        if favorites_only:
+            query["is_favorite"] = True
+        cursor = self._col.find(query).sort("created_at", DESCENDING)
+        return [self._to_domain(doc) async for doc in cursor]
+
+    async def update_batch(self, batch: BacktestBatch) -> None:
+        await self._col.replace_one(
+            {"_id": batch.id, "user_id": batch.user_id},
+            self._to_doc(batch),
+        )
+
+    async def set_favorite(
+        self, user_id: str, batch_id: str, is_favorite: bool
+    ) -> BacktestBatch | None:
+        doc = await self._col.find_one_and_update(
+            {"_id": batch_id, "user_id": user_id},
+            {"$set": {"is_favorite": is_favorite, "updated_at": datetime.now(UTC)}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return None if doc is None else self._to_domain(doc)
+
+    @staticmethod
+    def _to_doc(batch: BacktestBatch) -> dict[str, Any]:
+        agg_doc = None
+        if batch.aggregate is not None:
+            agg = batch.aggregate
+            agg_doc = {
+                "total_symbols": agg.total_symbols,
+                "completed_symbols": agg.completed_symbols,
+                "failed_symbols": agg.failed_symbols,
+                "passed_symbols": agg.passed_symbols,
+                "pass_rate_pct": Decimal128(agg.pass_rate_pct),
+                "median_profit_factor": _d128(agg.median_profit_factor),
+                "mean_expectancy_r": _d128(agg.mean_expectancy_r),
+                "mean_return_pct": _d128(agg.mean_return_pct),
+                "worst_max_drawdown_pct": _d128(agg.worst_max_drawdown_pct),
+                "best_symbol": agg.best_symbol,
+                "worst_symbol": agg.worst_symbol,
+                "symbol_curves": [
+                    {
+                        "symbol": s.symbol,
+                        "points": [
+                            {"time": ts, "return_pct": Decimal128(val)} for ts, val in s.points
+                        ],
+                    }
+                    for s in agg.symbol_curves
+                ],
+                "composite_curve": [
+                    {"time": ts, "return_pct": Decimal128(val)} for ts, val in agg.composite_curve
+                ],
+            }
+
+        return {
+            "_id": batch.id,
+            "user_id": batch.user_id,
+            "strategy_id": batch.strategy_id,
+            "strategy_version_id": batch.strategy_version_id,
+            "strategy_name": batch.strategy_name,
+            "timeframe": batch.timeframe,
+            "symbols": list(batch.symbols),
+            "run_ids": dict(batch.run_ids),
+            "spec_sources": dict(batch.spec_sources),
+            "initial_balance": Decimal128(batch.initial_balance),
+            "status": batch.status.value,
+            "created_at": batch.created_at,
+            "updated_at": batch.updated_at,
+            "start_date": batch.start_date,
+            "end_date": batch.end_date,
+            "started_at": batch.started_at,
+            "completed_at": batch.completed_at,
+            "error_message": batch.error_message,
+            "is_favorite": batch.is_favorite,
+            "items": [
+                {
+                    "symbol": it.symbol,
+                    "run_id": it.run_id,
+                    "asset_class": it.asset_class.value,
+                    "spec_source": it.spec_source,
+                    "status": it.status.value,
+                    "error_message": it.error_message,
+                    "net_profit": _d128(it.net_profit),
+                    "return_pct": _d128(it.return_pct),
+                    "profit_factor": _d128(it.profit_factor),
+                    "sharpe_ratio": _d128(it.sharpe_ratio),
+                    "max_drawdown_pct": _d128(it.max_drawdown_pct),
+                    "win_rate_pct": _d128(it.win_rate_pct),
+                    "expectancy_r": _d128(it.expectancy_r),
+                    "total_trades": it.total_trades,
+                    "passed": it.passed,
+                }
+                for it in batch.items
+            ],
+            "aggregate": agg_doc,
+        }
+
+    @staticmethod
+    def _to_domain(doc: dict[str, Any]) -> BacktestBatch:
+        agg_raw = doc.get("aggregate")
+        aggregate = None
+        if agg_raw is not None:
+            aggregate = BacktestBatchAggregate(
+                total_symbols=int(agg_raw["total_symbols"]),
+                completed_symbols=int(agg_raw["completed_symbols"]),
+                failed_symbols=int(agg_raw["failed_symbols"]),
+                passed_symbols=int(agg_raw["passed_symbols"]),
+                pass_rate_pct=_dec(agg_raw.get("pass_rate_pct")) or Decimal("0"),
+                median_profit_factor=_dec(agg_raw.get("median_profit_factor")),
+                mean_expectancy_r=_dec(agg_raw.get("mean_expectancy_r")),
+                mean_return_pct=_dec(agg_raw.get("mean_return_pct")),
+                worst_max_drawdown_pct=_dec(agg_raw.get("worst_max_drawdown_pct")),
+                best_symbol=agg_raw.get("best_symbol"),
+                worst_symbol=agg_raw.get("worst_symbol"),
+                symbol_curves=[
+                    NormalizedEquitySeries(
+                        symbol=sc["symbol"],
+                        points=[
+                            (_utc(pt["time"]), _dec(pt["return_pct"]) or Decimal("0"))  # type: ignore[misc]
+                            for pt in sc.get("points", [])
+                        ],
+                    )
+                    for sc in agg_raw.get("symbol_curves", [])
+                ],
+                composite_curve=[
+                    (_utc(pt["time"]), _dec(pt["return_pct"]) or Decimal("0"))  # type: ignore[misc]
+                    for pt in agg_raw.get("composite_curve", [])
+                ],
+            )
+
+        items = [
+            BatchSymbolItem(
+                symbol=it["symbol"],
+                run_id=it["run_id"],
+                asset_class=AssetClass(it.get("asset_class", "forex")),
+                spec_source=it.get("spec_source", "default"),
+                status=RunStatus(it["status"]),
+                error_message=it.get("error_message"),
+                net_profit=_dec(it.get("net_profit")),
+                return_pct=_dec(it.get("return_pct")),
+                profit_factor=_dec(it.get("profit_factor")),
+                sharpe_ratio=_dec(it.get("sharpe_ratio")),
+                max_drawdown_pct=_dec(it.get("max_drawdown_pct")),
+                win_rate_pct=_dec(it.get("win_rate_pct")),
+                expectancy_r=_dec(it.get("expectancy_r")),
+                total_trades=int(it.get("total_trades", 0)),
+                passed=bool(it.get("passed", False)),
+            )
+            for it in doc.get("items", [])
+        ]
+
+        return BacktestBatch(
+            id=doc["_id"],
+            user_id=doc["user_id"],
+            strategy_id=doc["strategy_id"],
+            strategy_version_id=doc["strategy_version_id"],
+            strategy_name=doc.get("strategy_name", ""),
+            timeframe=doc["timeframe"],
+            symbols=list(doc.get("symbols", [])),
+            run_ids=dict(doc.get("run_ids", {})),
+            spec_sources=dict(doc.get("spec_sources", {})),
+            initial_balance=_dec(doc.get("initial_balance")) or Decimal("10000"),
+            status=BatchStatus(doc["status"]),
+            created_at=_utc(doc["created_at"]),  # type: ignore[arg-type]
+            updated_at=_utc(doc["updated_at"]),  # type: ignore[arg-type]
+            start_date=_utc(doc.get("start_date")),
+            end_date=_utc(doc.get("end_date")),
+            started_at=_utc(doc.get("started_at")),
+            completed_at=_utc(doc.get("completed_at")),
+            error_message=doc.get("error_message"),
+            is_favorite=bool(doc.get("is_favorite", False)),
+            items=items,
+            aggregate=aggregate,
+        )

@@ -16,6 +16,23 @@ class RunStatus(StrEnum):
     FAILED = "failed"
 
 
+class BatchStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    PARTIAL_FAILED = "partial_failed"
+    FAILED = "failed"
+
+
+class AssetClass(StrEnum):
+    FOREX = "forex"
+    FOREX_JPY = "forex_jpy"
+    METALS = "metals"
+    INDICES = "indices"
+    ENERGY = "energy"
+    CRYPTO = "crypto"
+
+
 @dataclass(frozen=True)
 class Bar:
     time: datetime
@@ -124,16 +141,88 @@ class SymbolSpec:
         return self.tick_size
 
     @classmethod
-    def for_symbol(cls, symbol: str) -> SymbolSpec:
+    def classify_asset_class(cls, symbol: str) -> AssetClass:
         upper = symbol.strip().upper()
-        if "XAU" in upper or "GOLD" in upper:
+        if any(tag in upper for tag in ("XAU", "GOLD", "XAG", "SILVER")):
+            return AssetClass.METALS
+        if any(
+            tag in upper
+            for tag in (
+                "NAS100",
+                "USTEC",
+                "US100",
+                "US30",
+                "DJ30",
+                "WS30",
+                "SPX500",
+                "US500",
+                "SP500",
+                "GER40",
+                "DE40",
+                "DAX",
+                "UK100",
+                "FTSE",
+                "JP225",
+                "NIKKEI",
+            )
+        ):
+            return AssetClass.INDICES
+        if any(tag in upper for tag in ("USOIL", "UKOIL", "WTI", "BRENT", "XTI", "XBR")):
+            return AssetClass.ENERGY
+        if any(tag in upper for tag in ("BTC", "ETH", "SOL", "LTC", "XRP", "BNB", "ADA")):
+            return AssetClass.CRYPTO
+        if "JPY" in upper:
+            return AssetClass.FOREX_JPY
+        return AssetClass.FOREX
+
+    @classmethod
+    def for_symbol(cls, symbol: str) -> SymbolSpec:
+        upper = symbol.strip().upper() or "EURUSD"
+        asset_class = cls.classify_asset_class(upper)
+        if asset_class == AssetClass.METALS:
+            if "XAG" in upper or "SILVER" in upper:
+                return cls(
+                    symbol=upper,
+                    pip_size=Decimal("0.01"),
+                    tick_size=Decimal("0.001"),
+                    contract_size=Decimal("5000"),
+                )
             return cls(
                 symbol=upper,
                 pip_size=Decimal("0.01"),
                 tick_size=Decimal("0.01"),
                 contract_size=Decimal("100"),
             )
-        if "JPY" in upper:
+        if asset_class == AssetClass.INDICES:
+            return cls(
+                symbol=upper,
+                pip_size=Decimal("1.0"),
+                tick_size=Decimal("0.1"),
+                contract_size=Decimal("1"),
+            )
+        if asset_class == AssetClass.ENERGY:
+            return cls(
+                symbol=upper,
+                pip_size=Decimal("0.01"),
+                tick_size=Decimal("0.01"),
+                contract_size=Decimal("1000"),
+            )
+        if asset_class == AssetClass.CRYPTO:
+            pip = (
+                Decimal("1.0")
+                if "BTC" in upper
+                else Decimal("0.1")
+                if "ETH" in upper
+                else Decimal("0.01")
+            )
+            tick = Decimal("0.01") if pip >= Decimal("0.1") else Decimal("0.001")
+            return cls(
+                symbol=upper,
+                pip_size=pip,
+                tick_size=tick,
+                contract_size=Decimal("1"),
+            )
+        if asset_class == AssetClass.FOREX_JPY:
             return cls(
                 symbol=upper,
                 pip_size=Decimal("0.01"),
@@ -141,7 +230,7 @@ class SymbolSpec:
                 contract_size=Decimal("100_000"),
             )
         return cls(
-            symbol=upper or "EURUSD",
+            symbol=upper,
             pip_size=Decimal("0.0001"),
             tick_size=Decimal("0.00001"),
             contract_size=Decimal("100_000"),
@@ -528,3 +617,71 @@ class BacktestRun:
     is_metrics: RiskMetrics | None = None
     oos_metrics: RiskMetrics | None = None
     is_favorite: bool = False
+    batch_id: str | None = None
+
+
+@dataclass(frozen=True)
+class BatchSymbolItem:
+    symbol: str
+    run_id: str
+    asset_class: AssetClass
+    spec_source: Literal["override", "default"]
+    status: RunStatus
+    error_message: str | None = None
+    net_profit: Decimal | None = None
+    return_pct: Decimal | None = None
+    profit_factor: Decimal | None = None
+    sharpe_ratio: Decimal | None = None
+    max_drawdown_pct: Decimal | None = None
+    win_rate_pct: Decimal | None = None
+    expectancy_r: Decimal | None = None
+    total_trades: int = 0
+    passed: bool = False
+
+
+@dataclass(frozen=True)
+class NormalizedEquitySeries:
+    symbol: str
+    points: list[tuple[datetime, Decimal]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class BacktestBatchAggregate:
+    total_symbols: int
+    completed_symbols: int
+    failed_symbols: int
+    passed_symbols: int
+    pass_rate_pct: Decimal
+    median_profit_factor: Decimal | None
+    mean_expectancy_r: Decimal | None
+    mean_return_pct: Decimal | None
+    worst_max_drawdown_pct: Decimal | None
+    best_symbol: str | None
+    worst_symbol: str | None
+    symbol_curves: list[NormalizedEquitySeries] = field(default_factory=list)
+    composite_curve: list[tuple[datetime, Decimal]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class BacktestBatch:
+    id: str
+    user_id: str
+    strategy_id: str
+    strategy_version_id: str
+    strategy_name: str
+    timeframe: str
+    symbols: list[str]
+    run_ids: dict[str, str]
+    spec_sources: dict[str, Literal["override", "default"]]
+    initial_balance: Decimal
+    status: BatchStatus
+    created_at: datetime
+    updated_at: datetime
+    start_date: datetime | None = None
+    end_date: datetime | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    error_message: str | None = None
+    is_favorite: bool = False
+    items: list[BatchSymbolItem] = field(default_factory=list)
+    aggregate: BacktestBatchAggregate | None = None

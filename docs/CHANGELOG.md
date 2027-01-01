@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added (Spec 020)
+- `services/backtester`:
+  - Expanded `SymbolSpec.classify_asset_class` and `SymbolSpec.for_symbol` with accurate multi-asset defaults (`forex`, `forex_jpy`, `metals`, `indices`, `energy`, `crypto`) and added `BacktestBatch`, `BatchSymbolItem`, `BacktestBatchAggregate`, `NormalizedEquitySeries`, `BatchStatus`, `AssetClass`, `BacktestBatchNotFound`, and additive `BacktestRun.batch_id`.
+  - Added pure Decimal cross-market aggregation (`domain/batch_metrics.py`: `evaluate_symbol_pass`, `normalize_equity_curve`, `compute_composite_curve`, `compute_batch_aggregate`).
+  - Added `BacktestBatchRepository` (`InMemoryBacktestBatchRepository` & `MongoBacktestBatchRepository` on `backtest_batches`), bounded `asyncio.Semaphore` orchestration (`CreateBacktestBatch`, `ExecuteBacktestBatch`, `ListBacktestBatches`, `GetBacktestBatch`, `SetBatchFavorite`, `batch_max_concurrency=2`), and `/api/v1/backtester/batches*` endpoints (`POST /batches`, `GET /batches`, `GET /batches/{batch_id}`, `PATCH /batches/{batch_id}/favorite`) with unit & HTTP contract tests (`test_batch_metrics.py`, `test_batch_use_cases.py`, `test_batches_http.py`).
+
 ### Added (Strategies & Deploy)
 - `services/strategies`:
   - Added strategy favorites toggle (`is_favorite`) and approval lock (`is_locked`, returning `409` on modifications) with unit tests (`tests/unit/test_strategy_favorites_and_lock.py`).

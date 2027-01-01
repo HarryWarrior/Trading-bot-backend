@@ -9,10 +9,12 @@ from backtester_service.adapters.outbound.http_gateways import (
     StrategiesHttpGateway,
 )
 from backtester_service.adapters.outbound.memory_repositories import (
+    InMemoryBacktestBatchRepository,
     InMemoryBacktestBenchmarkRepository,
     InMemoryBacktestTradeRepository,
 )
 from backtester_service.adapters.outbound.mongo_repositories import (
+    MongoBacktestBatchRepository,
     MongoBacktestBenchmarkRepository,
     MongoBacktestRepository,
     MongoBacktestTradeRepository,
@@ -27,10 +29,18 @@ from backtester_service.application.ports.gateways import (
     StrategyGateway,
 )
 from backtester_service.application.ports.repositories import (
+    BacktestBatchRepository,
     BacktestBenchmarkRepository,
     BacktestRepository,
     BacktestTradeRepository,
     CandleRepository,
+)
+from backtester_service.application.use_cases.batches import (
+    CreateBacktestBatch,
+    ExecuteBacktestBatch,
+    GetBacktestBatch,
+    ListBacktestBatches,
+    SetBatchFavorite,
 )
 from backtester_service.application.use_cases.candles import (
     GetCandleSyncStatus,
@@ -62,8 +72,14 @@ class Container:
     candles: CandleRepository
     trades_repo: BacktestTradeRepository
     benchmarks_repo: BacktestBenchmarkRepository
+    batches_repo: BacktestBatchRepository
     run_backtest: RunBacktest
     execute_job: ExecuteBacktestJob
+    create_batch: CreateBacktestBatch
+    execute_batch: ExecuteBacktestBatch
+    list_batches: ListBacktestBatches
+    get_batch: GetBacktestBatch
+    set_batch_favorite: SetBatchFavorite
     list_runs: ListRuns
     set_run_favorite: SetRunFavorite
     get_run: GetRun
@@ -78,7 +94,13 @@ class Container:
     get_candle_sync_status: GetCandleSyncStatus
 
     async def create_indexes(self) -> None:
-        for repo in (self.runs, self.candles, self.trades_repo, self.benchmarks_repo):
+        for repo in (
+            self.runs,
+            self.candles,
+            self.trades_repo,
+            self.benchmarks_repo,
+            self.batches_repo,
+        ):
             create = getattr(repo, "create_indexes", None)
             if create is not None:
                 await create()
@@ -95,6 +117,7 @@ def build_container(
     candles: CandleRepository | None = None,
     trades_repo: BacktestTradeRepository | None = None,
     benchmarks_repo: BacktestBenchmarkRepository | None = None,
+    batches_repo: BacktestBatchRepository | None = None,
     strategies: StrategyGateway | None = None,
     market_source: MarketDataSource | None = None,
     clock: Clock | None = None,
@@ -108,6 +131,7 @@ def build_container(
         candles = candles or MongoCandleRepository(db)
         trades_repo = trades_repo or MongoBacktestTradeRepository(db)
         benchmarks_repo = benchmarks_repo or MongoBacktestBenchmarkRepository(db)
+        batches_repo = batches_repo or MongoBacktestBatchRepository(db)
     else:
         if trades_repo is None:
             trades_repo = (
@@ -120,6 +144,12 @@ def build_container(
                 MongoBacktestBenchmarkRepository(runs.db)
                 if isinstance(runs, MongoBacktestRepository)
                 else InMemoryBacktestBenchmarkRepository()
+            )
+        if batches_repo is None:
+            batches_repo = (
+                MongoBacktestBatchRepository(runs.db)
+                if isinstance(runs, MongoBacktestRepository)
+                else InMemoryBacktestBatchRepository()
             )
 
     strategies = strategies or StrategiesHttpGateway(
@@ -134,6 +164,16 @@ def build_container(
     )
     clock = clock or SystemClock()
     ids = ids or UuidIdGenerator()
+    run_backtest_uc = RunBacktest(runs, strategies, clock, ids)
+    execute_job_uc = ExecuteBacktestJob(
+        runs,
+        candles,
+        market_source,
+        strategies,
+        clock,
+        trades_repo=trades_repo,
+        benchmarks_repo=benchmarks_repo,
+    )
     return Container(
         settings=settings,
         mongo_client=client,
@@ -141,16 +181,20 @@ def build_container(
         candles=candles,
         trades_repo=trades_repo,
         benchmarks_repo=benchmarks_repo,
-        run_backtest=RunBacktest(runs, strategies, clock, ids),
-        execute_job=ExecuteBacktestJob(
+        batches_repo=batches_repo,
+        run_backtest=run_backtest_uc,
+        execute_job=execute_job_uc,
+        create_batch=CreateBacktestBatch(batches_repo, run_backtest_uc, strategies, clock, ids),
+        execute_batch=ExecuteBacktestBatch(
+            batches_repo,
             runs,
-            candles,
-            market_source,
-            strategies,
+            execute_job_uc,
             clock,
-            trades_repo=trades_repo,
-            benchmarks_repo=benchmarks_repo,
+            max_concurrency=settings.batch_max_concurrency,
         ),
+        list_batches=ListBacktestBatches(batches_repo),
+        get_batch=GetBacktestBatch(batches_repo),
+        set_batch_favorite=SetBatchFavorite(batches_repo),
         list_runs=ListRuns(runs),
         set_run_favorite=SetRunFavorite(runs),
         get_run=GetRun(runs),
